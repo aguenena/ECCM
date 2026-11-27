@@ -1,0 +1,77 @@
+@inherits LayoutComponentBase
+@implements IDisposable
+@inject Toaster Toast
+@inject AuthenticationStateProvider Auth
+@inject IJSRuntime JS
+@inject EccmRepository Repo
+
+@* Minimal shell for the self-service page: logo, name, theme, sign out - no navigation rail. *@
+<div class="self-app">
+    <header class="top self-top">
+        <a href="/me" class="self-brand" title="My credentials"><img src="img/amspec.png" alt="AmSpec"><span>My credentials</span></a>
+        <div class="spacer"></div>
+        @if (_isEccmUser)
+        {
+            <a class="btn sm ghost" href="/">ECCM app</a>
+        }
+        <button class="themebtn" id="themeBtn" type="button" title="Switch theme">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor" /></svg><span id="themeLbl">Auto</span>
+        </button>
+        @if (_signedIn)
+        {
+            <div class="user"><span>@_name</span><a class="linkbtn" href="/account/signout">Sign out</a></div>
+        }
+    </header>
+    <main class="self-main">
+        <ErrorBoundary @ref="_boundary">
+            <ChildContent>@Body</ChildContent>
+            <ErrorContent Context="ex">
+                <section class="wrap" style="max-width:860px"><div class="note bad"><div><b>This page hit an error</b> @ex.GetType().Name: @ex.Message
+                    <div style="margin-top:8px"><button class="btn sm" @onclick="Recover">Try again</button> <a class="btn sm ghost" href="/me">Reload</a></div></div></div></section>
+            </ErrorContent>
+        </ErrorBoundary>
+        <footer class="foot">ECCM · Employee Credentials &amp; Compliance · only you and your HSE / IFIA coordinators see these records</footer>
+    </main>
+</div>
+<div class="@("toast" + (Toast.Message is null ? "" : " show") + (Toast.IsError ? " err" : ""))" role="status" aria-live="polite">@Toast.Message</div>
+
+@code {
+    private string _name = "";
+    private bool _isEccmUser, _signedIn;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Toast.Changed += Repaint;
+        var s = await Auth.GetAuthenticationStateAsync();
+        _signedIn = s.User.Identity?.IsAuthenticated == true;
+        _name = _signedIn ? s.User.DisplayName() : "";
+        _isEccmUser = s.User.IsInRole(EccmRoles.User) || s.User.IsInRole(EccmRoles.Admin);
+    }
+
+    private ErrorBoundary? _boundary;
+    private void Recover() => _boundary?.Recover();
+    private void Repaint() => InvokeAsync(StateHasChanged);
+
+    /// <summary>Idle sign-out: cfg SELF_IDLE_MINUTES (default 5, 0 = off); warning 60 s before.</summary>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || !_signedIn) return;
+        var minutes = 5;
+        try
+        {
+            var cfg = await Repo.CfgAsync();
+            if (int.TryParse(cfg.GetValueOrDefault("SELF_IDLE_MINUTES"), out var m) && m >= 0) minutes = m;
+        }
+        catch { /* keep the default */ }
+        // never let the idle timer break the page (e.g. the browser still has the old script: press Ctrl+F5)
+        try { await JS.InvokeVoidAsync("eccmIdle.start", minutes, 60, "/account/idle"); }
+        catch (Exception) { }
+    }
+
+    public void Dispose()
+    {
+        Toast.Changed -= Repaint;
+        // leaving /me for the staff app (same connection): the idle sign-out only applies to the self-service page
+        try { _ = JS.InvokeVoidAsync("eccmIdle.stop").AsTask(); } catch { }
+    }
+}

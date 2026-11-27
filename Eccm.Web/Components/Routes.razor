@@ -1,0 +1,18 @@
+<Router AppAssembly="typeof(Program).Assembly">
+    <Found Context="routeData">
+        <AuthorizeRouteView RouteData="routeData" DefaultLayout="typeof(Layout.MainLayout)">
+            <NotAuthorized>
+                <Eccm.Web.Components.Shared.NoAccess />
+            </NotAuthorized>
+            <Authorizing>
+                <section class="wrap"><p class="empty">Signing in…</p></section>
+            </Authorizing>
+        </AuthorizeRouteView>
+        <FocusOnNavigate RouteData="routeData" Selector="h1" />
+    </Found>
+    <NotFound>
+        <LayoutView Layout="typeof(Layout.MainLayout)">
+            <section class="wrap"><div class="head"><div><h1>Not found</h1><p>That page does not exist in ECCM.</p></div></div></section>
+        </LayoutView>
+    </NotFound>
+</Router>

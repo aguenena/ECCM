@@ -1,0 +1,17 @@
+# ECCM web app (ASP) - pushed to https://github.com/aguenena/ECCM. NEVER commit employee data (PII) or secrets.
+**/bin/
+**/obj/
+.vs/
+*.user
+*.suo
+build_log.txt
+**/appsettings.*.local.json
+**/appsettings.Production.json
+**/secrets.json
+.env
+*.pfx
+*.pem
+*.key
+*.pdf
+*.csv
+*.xlsx

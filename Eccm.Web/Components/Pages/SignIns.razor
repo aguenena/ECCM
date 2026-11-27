@@ -1,0 +1,89 @@
+@page "/admin/sign-ins"
+@attribute [Authorize(Policy = EccmRoles.AdminPolicy)]
+@inject AdminLogRepository Logs
+
+<PageTitle>ECCM · Sign-in log</PageTitle>
+
+<section class="wrap">
+    <div class="head">
+        <div><h1>Sign-in log</h1><p>Who signed in to ECCM, when and from where: Entra sign-ins, failed sign-ins, sign-outs, idle sign-outs and the <i>No access</i> page (signed in without ECCM_App_Access, a grant or a team). Times in UTC. Admins only.</p></div>
+        <div class="btns"><button class="btn" @onclick="() => ReloadAsync(false)">Refresh</button></div>
+    </div>
+    <PageStatus Loading="Loading" Error="@Error" />
+
+    @if (!Loading && Error is null)
+    {
+        if (_rows is null)
+        {
+            <div class="note info"><div><b>Sign-in log not set up</b> Run <span class="mono">sql\app\11_eccm_admin_help.sql</span> in AmSpecApps.</div></div>
+        }
+        else
+        {
+            <div class="panel"><div class="pb filters">
+                <div class="field" style="min-width:240px"><label class="label">Person</label><input @bind="_who" @bind:after="Apply" placeholder="Name or UPN"></div>
+                <div class="field"><label class="label">Result</label>
+                    <select @bind="_result" @bind:after="Apply"><option value="">All</option>
+                        @foreach (var r in Kinds) { <option value="@r.Code">@r.Label</option> }
+                    </select></div>
+                <div class="field"><label class="label">Period</label>
+                    <select @bind="_days" @bind:after="Apply"><option value="1">Last 24 hours</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option><option value="365">Last 12 months</option></select></div>
+            </div></div>
+
+            <div class="panel">
+                <div class="ph"><h2>Events</h2><span class="crumb">eccm.log_sign_in · newest first · up to 1,000 rows</span></div>
+                <div class="tbl"><table>
+                    <thead><tr><th>When (UTC)</th><th>Who</th><th>Result</th><th>Sign-in</th><th>IP</th><th>Browser</th><th>Detail</th></tr></thead>
+                    <tbody>
+                        @foreach (var r in _rows)
+                        {
+                            <tr><td class="num">@Fmt.Dt(r.EventUtc)</td>
+                                <td>@(r.DisplayName ?? r.Principal)<div class="crumb mono">@r.Principal</div></td>
+                                <td><span class="chip @Css(r.Result)">@Label(r.Result)</span></td>
+                                <td class="crumb">@r.AuthMode.ToLowerInvariant()</td>
+                                <td class="mono">@Fmt.Dash(r.ClientIp)</td>
+                                <td class="crumb" title="@r.UserAgent">@Browser(r.UserAgent)</td>
+                                <td class="wrapt">@Fmt.Dash(r.Detail)</td></tr>
+                        }
+                        @if (_rows.Count == 0) { <tr><td colspan="7" class="empty">Nothing logged for this filter.</td></tr> }
+                    </tbody>
+                </table></div>
+                <div class="strip">
+                    <span><b>@Fmt.N(_rows.Where(r => r.Result == "SIGN_IN").Select(r => r.Principal.ToLowerInvariant()).Distinct().Count())</b> people signed in</span>
+                    <span><b>@Fmt.N(_rows.Count(r => r.Result == "SIGN_IN"))</b> sign-ins</span>
+                    <span><b>@Fmt.N(_rows.Count(r => r.Result == "FAILED"))</b> failed</span>
+                    <span><b>@Fmt.N(_rows.Where(r => r.Result == "NO_ACCESS").Select(r => r.Principal.ToLowerInvariant()).Distinct().Count())</b> people without access</span>
+                </div>
+            </div>
+            <div class="note info"><div><b>Rights changes</b> are in Users &amp; scope → <i>Audit log</i>; file views and exports too. This page only records signing in and out.</div></div>
+        }
+    }
+</section>
+
+@code {
+    private static readonly (string Code, string Label, string Css)[] Kinds =
+    [
+        ("SIGN_IN", "Signed in", "ok"), ("FAILED", "Failed", "bad"), ("NO_ACCESS", "No access", "warn"),
+        ("SIGN_OUT", "Signed out", "neutral"), ("IDLE_OUT", "Idle sign-out", "neutral"),
+    ];
+    private List<SignInRow>? _rows;
+    private string _who = "", _result = "";
+    private int _days = 30;
+
+    private static string Label(string code) => Kinds.FirstOrDefault(r => r.Code == code).Label ?? code;
+    private static string Css(string code) => Kinds.FirstOrDefault(r => r.Code == code).Css ?? "neutral";
+
+    /// <summary>Short browser / device label from the user agent (full string on hover).</summary>
+    private static string Browser(string? ua)
+    {
+        if (string.IsNullOrEmpty(ua)) return "—";
+        var device = ua.Contains("iPhone") || ua.Contains("iPad") ? "iOS" : ua.Contains("Android") ? "Android"
+                   : ua.Contains("Windows") ? "Windows" : ua.Contains("Mac OS") ? "Mac" : "other";
+        var browser = ua.Contains("Edg/") ? "Edge" : ua.Contains("Chrome/") ? "Chrome" : ua.Contains("Firefox/") ? "Firefox"
+                    : ua.Contains("Safari/") ? "Safari" : "browser";
+        return $"{browser} · {device}";
+    }
+
+    protected override async Task LoadAsync() => _rows = await Logs.SignInsAsync(_days, _who, _result);
+
+    private Task Apply() => ReloadAsync(false);
+}

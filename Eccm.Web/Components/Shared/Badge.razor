@@ -1,0 +1,28 @@
+@* 3-state status badge (mockup BTXT / ICON). *@
+@if (Outcome is null)
+{
+    <span class="chip neutral">No programme</span>
+}
+else
+{
+    <span class="@("badge " + Outcome.Value.Css() + (Large ? " lg" : ""))" aria-label="Status: @Outcome.Value.Text()">
+        @switch (Outcome.Value)
+        {
+            case Services.Outcome.Ok:
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" /></svg>
+                break;
+            case Services.Outcome.Rst:
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" aria-hidden="true"><path d="M12 3 2.5 20h19L12 3z" /><path d="M12 10v4.5M12 17.2v.3" /></svg>
+                break;
+            default:
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" aria-hidden="true"><circle cx="12" cy="12" r="8.5" /><path d="m6 6 12 12" /></svg>
+                break;
+        }
+        @Outcome.Value.Text()
+    </span>
+}
+
+@code {
+    [Parameter] public Outcome? Outcome { get; set; }
+    [Parameter] public bool Large { get; set; }
+}

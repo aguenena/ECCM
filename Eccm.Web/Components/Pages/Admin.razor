@@ -1,0 +1,202 @@
+@page "/admin"
+@attribute [Authorize(Policy = EccmRoles.AdminPolicy)]
+@inject AdminRepository AdminRepo
+@inject CurrentUser Me
+
+<PageTitle>ECCM · Users &amp; scope</PageTitle>
+
+<section class="wrap">
+    <div class="head">
+        <div><h1>Users &amp; scope</h1><p>Admins = Entra group ECCM_App_Admins · each grant = ROLE (steward, viewer, eligibility, privacy) × WHERE (all, geo, country, region, state, location, terminal) × WHAT (credential type, credential group or all) · managers and the employee themselves get access automatically</p></div>
+        <div class="btns"><button class="btn @(_tab == "rights" ? "primary" : "")" @onclick='() => _tab = "rights"'>Grants</button><button class="btn @(_tab == "managers" ? "primary" : "")" @onclick='() => _tab = "managers"'>Managers</button><button class="btn @(_tab == "audit" ? "primary" : "")" @onclick='() => _tab = "audit"'>Audit log</button><button class="btn" @onclick="New">Add grant</button></div>
+    </div>
+    <PageStatus Loading="Loading" Error="@Error" />
+
+    @if (!Loading && Error is null)
+    {
+        if (_tab == "managers")
+        {
+            <div class="panel"><div class="ph"><h2>Managers (automatic)</h2><span class="crumb">eccm.map_manager_access · cfg MANAGER_SCOPE = @(Ws.Cfg.GetValueOrDefault("MANAGER_SCOPE") ?? "HR_CHAIN") · depth @(Ws.Cfg.GetValueOrDefault("MANAGER_CHAIN_MAX_DEPTH") ?? "0") (0 = all levels) · approve @(Ws.Cfg.GetValueOrDefault("MANAGER_CAN_APPROVE_YN") ?? "1")</span></div><div class="tbl"><table>
+                <thead><tr><th>Manager</th><th>Via</th><th class="r">Team</th></tr></thead>
+                <tbody>
+                    @foreach (var m in _managers.Take(_showMgr))
+                    {
+                        <tr><td>@m.Principal</td><td><span class="chip neutral">@(m.Via == "HR_CHAIN" ? "HR reporting line" : "Branch manager")</span></td><td class="num r">@m.Team</td></tr>
+                    }
+                    @if (_managers.Count == 0) { <tr><td colspan="3" class="empty">No managers yet - run migration\sync_security_refs.py (it refreshes eccm.map_manager_access).</td></tr> }
+                    else if (_managers.Count > _showMgr) { <tr><td colspan="3"><button class="btn sm ghost" @onclick="() => _showMgr += 100">Show more (@(_managers.Count - _showMgr) left)</button></td></tr> }
+                </tbody>
+            </table></div><div class="strip"><span>@(_managers.Select(m => m.Principal).Distinct().Count()) managers</span><span>Managers see, add and (if cfg allows) verify their team's credentials, never their own. Refreshed by sync_security_refs.py; after changing a MANAGER_* setting run EXEC eccm.sp_refresh_manager_access.</span></div></div>
+        }
+        else if (_tab == "audit")
+        {
+            <div class="panel"><div class="ph"><h2>Audit log</h2><span class="crumb">eccm.log_app_audit · last 200</span></div><div class="tbl"><table>
+                <thead><tr><th>When (UTC)</th><th>Who</th><th>Action</th><th>Item</th><th>Employee</th><th>Entity</th><th>Detail</th></tr></thead>
+                <tbody>
+                    @foreach (var a in _audit)
+                    {
+                        <tr><td class="num">@Fmt.Dt(a.EventUtc)</td><td>@a.Principal</td><td><span class="chip neutral">@a.Action</span></td>
+                            <td class="mono">@(a.ItemNo ?? "—")</td>
+                            <td>@if (a.EmployeeId is not null && a.EmployeeName is not null) { <a class="linkbtn" href="/employees/@a.EmployeeId">@a.EmployeeName</a><div class="crumb mono">@a.EmployeeHrId</div> } else { <span>—</span> }</td>
+                            <td class="mono">@a.Entity @a.EntityId</td><td class="wrapt">@a.Detail</td></tr>
+                    }
+                    @if (_audit.Count == 0) { <tr><td colspan="7" class="empty">Nothing logged yet.</td></tr> }
+                </tbody>
+            </table></div></div>
+        }
+        else
+        {
+            if (_edit is not null)
+            {
+                <div class="panel"><div class="ph"><h2>@(_edit.RightsId == 0 ? "New grant" : $"Grant #{_edit.RightsId}")</h2></div>
+                    <div class="inline-form">
+                        <div class="field" style="min-width:260px"><label class="label">User UPN or group object id</label><input @bind="_edit.Principal" placeholder="name@amspecgroup.com"></div>
+                        <div class="field"><label class="label">Type</label><select @bind="_edit.PrincipalType"><option value="USER">User</option><option value="GROUP">Group</option></select></div>
+                        <div class="field"><label class="label">Role</label><select @bind="_edit.RoleCode">
+                            <option value="STEWARD">Credential steward</option><option value="VIEWER">Viewer / auditor</option>
+                            <option value="ELIG">Eligibility checker</option><option value="PRIVACY">Privacy officer</option></select>
+                            <span class="hint">@RoleHint(_edit.RoleCode)</span></div>
+                        <div class="field"><label class="label">Scope</label><select @bind="_edit.ScopeLevel"><option value="ALL">All (global)</option><option value="GEO">Geo (NAM, EMEA…)</option><option value="COUNTRY">Country</option><option value="REGION">Region (GC, NE…)</option><option value="STATE">State</option><option value="LOCATION">Location (+ sub-locations)</option><option value="PORT">Port (+ its terminals)</option><option value="TERMINAL">Terminal</option></select></div>
+                        @if (_edit.ScopeLevel != "ALL")
+                        {
+                            <div class="field" style="min-width:200px"><label class="label">Scope value</label>
+                                @if (_edit.ScopeLevel == "LOCATION")
+                                {
+                                    <select @bind="_edit.ScopeValue"><option value="">—</option>@foreach (var l in _locations) { <option value="@l.LocationCode">@l.LocationName (@l.LocationCode)</option> }</select>
+                                }
+                                else if (_edit.ScopeLevel == "REGION")
+                                {
+                                    <select @bind="_edit.ScopeValue"><option value="">—</option>@foreach (var r in _regions) { <option value="@r.Code">@($"{r.Code} · {r.Name}")</option> }</select>
+                                }
+                                else if (_edit.ScopeLevel == "TERMINAL")
+                                {
+                                    <select @bind="_edit.ScopeValue"><option value="">—</option>@foreach (var t in _terminals) { <option value="@t.TerminalId">@($"{t.TerminalName} ({t.TerminalId})")</option> }</select>
+                                }
+                                else
+                                {
+                                    <input @bind="_edit.ScopeValue" class="mono" placeholder="@(_edit.ScopeLevel switch { "GEO" => "NAM", "COUNTRY" => "USA", "PORT" => "AIMS port id", _ => "US-TX" })">
+                                }
+                            </div>
+                        }
+                        <div class="field"><label class="label">Documents</label><select @bind="_what"><option value="0">All types</option>
+                            @foreach (var g in _groups) { <option value="@("G:" + g.GroupCode)">@($"Group · {g.GroupName}{(g.ConfidentialYN ? " (confidential)" : "")}")</option> }
+                            @foreach (var d in _types) { <option value="@("T:" + d.DocTypeId)">@($"{d.DocName}{(d.GroupName is null ? "" : " · " + d.GroupName)}")</option> }
+                        </select><span class="hint">group = every type in it, now and later</span></div>
+                        <div class="field"><label class="label">&nbsp;</label><label class="crumb"><input type="checkbox" @bind="_edit.EditYN"> add / edit</label></div>
+                        <div class="field"><label class="label">&nbsp;</label><label class="crumb" title="May approve / reject credentials of this type in this scope (never their own upload or own record)"><input type="checkbox" @bind="_edit.ApproveYN"> verify (approver)</label></div>
+                        <div class="field"><label class="label">&nbsp;</label><label class="crumb"><input type="checkbox" @bind="_edit.FilesYN"> open documents</label></div>
+                        <div class="field"><label class="label">&nbsp;</label><label class="crumb" title="C4 types and confidential groups (Fitness for Duty, Medical & Health): above status only with this ticked"><input type="checkbox" @bind="_edit.SensitiveYN"> sensitive (C4 / confidential)</label></div>
+                        <div class="field"><label class="label">Valid from</label><input type="date" @bind="_edit.ValidFrom"></div>
+                        <div class="field"><label class="label">Valid to</label><input type="date" @bind="_edit.ValidTo"><span class="hint">cover / contractor</span></div>
+                        <div class="field" style="min-width:220px"><label class="label">Reason</label><input @bind="_edit.GrantReason" placeholder="e.g. DG Help Desk"></div>
+                        <div class="field"><label class="label">&nbsp;</label><label class="crumb"><input type="checkbox" @bind="_edit.ActiveYN"> active</label></div>
+                        <button class="btn primary" disabled="@(string.IsNullOrWhiteSpace(_edit.Principal) || (_edit.ScopeLevel != "ALL" && string.IsNullOrWhiteSpace(_edit.ScopeValue)))" @onclick="Save">Save</button>
+                        <button class="btn ghost" @onclick="() => _edit = null">Cancel</button>
+                    </div>
+                </div>
+            }
+            <div class="panel"><div class="tbl"><table class="matrix">
+                <thead><tr><th>User / group</th><th>Role</th><th>Scope</th><th>Documents</th><th>View</th><th>Add / edit</th><th>Verify</th><th>Open documents</th><th>Sensitive</th><th>Valid</th><th>Active</th><th>Changed · last used</th><th></th></tr></thead>
+                <tbody>
+                    <tr><td><b>ECCM_App_Admins</b><div class="crumb mono">@_cfgAdmin</div></td><td>Admin</td><td>Global</td><td>All</td><td class="c"><span class="dot"></span></td><td class="c"><span class="dot"></span></td><td class="c"><span class="dot"></span></td><td class="c"><span class="dot"></span></td><td class="c"><span class="dot"></span></td><td></td><td class="c"><span class="dot"></span></td><td class="crumb">Entra group</td><td></td></tr>
+                    @foreach (var r in _rights)
+                    {
+                        <tr style="@(r.ActiveYN ? "" : "opacity:.55")">
+                            <td>@r.Principal<div class="crumb">@r.PrincipalType.ToLowerInvariant()@(string.IsNullOrEmpty(r.GrantReason) ? "" : " · " + r.GrantReason)@(r.DelegatedFrom is null ? "" : " · delegated by " + r.DelegatedFrom)</div></td>
+                            <td><span class="chip neutral">@RoleName(r.RoleCode)</span></td>
+                            <td>@(r.ScopeLevel == "ALL" ? "Global" : $"{r.ScopeLevel.ToLowerInvariant()} · {r.ScopeValue}")</td>
+                            <td>@(r.DocCode ?? (r.GroupCode is null ? "All" : "Group " + (_groups.FirstOrDefault(g => g.GroupCode == r.GroupCode)?.GroupName ?? r.GroupCode)))</td>
+                            <td class="c"><span class="dot"></span></td>
+                            <td class="c"><span class="dot @(r.EditYN ? "" : "off")"></span></td>
+                            <td class="c"><span class="dot @(r.ApproveYN ? "" : "off")"></span></td>
+                            <td class="c"><span class="dot @(r.FilesYN ? "" : "off")"></span></td>
+                            <td class="c"><span class="dot @(r.SensitiveYN ? "" : "off")"></span></td>
+                            <td class="crumb">@(r.ValidFrom is null && r.ValidTo is null ? "always" : $"{Fmt.D(r.ValidFrom)} → {Fmt.D(r.ValidTo)}") @if (Review(r)?.ExpiredYN == true) { <span class="chip bad" style="margin-left:4px">ended</span> }</td>
+                            <td class="c"><span class="dot @(r.ActiveYN ? "" : "off")"></span></td>
+                            <td class="crumb">@(r.ModifiedBy ?? r.CreatedBy) · @(Fmt.D(r.ModifiedOn ?? r.CreatedOn))<div>used @(Review(r)?.LastActivityUtc is DateTime u ? Fmt.D(u) : "never") @if (Review(r)?.ReviewDueYN == true) { <span class="chip warn" style="margin-left:4px">review due</span> }</div></td>
+                            <td><button class="btn sm ghost" @onclick="() => EditRight(r)">Edit</button></td>
+                        </tr>
+                    }
+                    @if (_rights.Count == 0) { <tr><td colspan="13" class="empty">No grants yet: only ECCM_App_Admins see data. Add a grant per team, e.g. DG Help Desk = all DG; NAM IFIA admin = IFIA in NAM; a location manager = everything at their location.</td></tr> }
+                </tbody>
+            </table></div></div>
+            <div class="note info"><div><b>Hidden, not disabled</b> Lists, counts and exports only ever show rows inside a person's grants. Members of ECCM_App_Access without a grant see only themselves (and their team if they are a manager). People with a grant or a team get into the app without the Entra group. Changes apply within about 2 minutes (next data refresh).</div></div>
+        }
+    }
+</section>
+
+@code {
+    private List<UserRight> _rights = [];
+    private List<DocType> _types = [];
+    private List<DocGroup> _groups = [];
+    private List<LocationRow> _locations = [];
+    private List<AuditRow> _audit = [];
+    private List<(string Code, string Name, string? Type)> _regions = [];
+    private List<TerminalRow> _terminals = [];
+    private List<AccessReviewRow> _review = [];
+    private List<(string Principal, string Via, int Team)> _managers = [];
+    private int _showMgr = 100;
+
+    private AccessReviewRow? Review(UserRight r) => _review.FirstOrDefault(x => x.RightsId == r.RightsId);
+    private static string RoleName(string code) => code switch { "STEWARD" => "Steward", "VIEWER" => "Viewer", "ELIG" => "Eligibility", "PRIVACY" => "Privacy", _ => code };
+    private static string RoleHint(string code) => code switch
+    {
+        "STEWARD" => "add, upload, verify (with Verify ticked), open files",
+        "VIEWER" => "read-only, open files if ticked",
+        "ELIG" => "status only, never documents",
+        "PRIVACY" => "privacy rules and retention",
+        _ => ""
+    };
+    private UserRight? _edit;
+    private string _what = "0";     // "0" all types · "G:CODE" one group · "T:id" one type
+    private string _tab = "rights", _cfgAdmin = "";
+
+    protected override async Task LoadAsync()
+    {
+        _rights = await AdminRepo.RightsAsync();
+        _types = await Repo.DocTypesAsync();
+        _groups = await Repo.GroupsAsync();
+        _locations = await Repo.LocationsAsync();
+        _audit = await Repo.AuditAsync();
+        _regions = await Repo.RegionsAsync();
+        _terminals = await Repo.TerminalsAsync();
+        _review = await AdminRepo.AccessReviewAsync();
+        _managers = await AdminRepo.ManagersAsync();
+        _cfgAdmin = Ws.Cfg.GetValueOrDefault("ENTRA_ADMIN_GROUP_ID") ?? "";
+    }
+
+    private void New() { _edit = new UserRight { PrincipalType = "USER", RoleCode = "STEWARD", ScopeLevel = "LOCATION", FilesYN = true, ActiveYN = true }; _what = "0"; _tab = "rights"; }
+
+    private void EditRight(UserRight r)
+    {
+        _edit = new UserRight { RightsId = r.RightsId, Principal = r.Principal, PrincipalType = r.PrincipalType, ScopeLevel = r.ScopeLevel,
+                                ScopeValue = r.ScopeValue, DocTypeId = r.DocTypeId, EditYN = r.EditYN, ApproveYN = r.ApproveYN, FilesYN = r.FilesYN, ActiveYN = r.ActiveYN,
+                                RoleCode = r.RoleCode, SensitiveYN = r.SensitiveYN, ValidFrom = r.ValidFrom, ValidTo = r.ValidTo, GrantReason = r.GrantReason,
+                                GroupCode = r.GroupCode };
+        _what = r.DocTypeId is int t ? "T:" + t : r.GroupCode is string g ? "G:" + g : "0";
+    }
+
+    private async Task Save()
+    {
+        if (_edit is null) return;
+        var e = _edit;
+        e.DocTypeId = _what.StartsWith("T:") && int.TryParse(_what[2..], out var t) ? t : null;
+        e.GroupCode = _what.StartsWith("G:") ? _what[2..] : null;
+        if (e.ScopeLevel == "ALL") e.ScopeValue = null;
+        if (e.RoleCode is "ELIG" or "PRIVACY") { e.EditYN = false; e.ApproveYN = false; }      // role permissions would ignore them anyway
+        if (e.RoleCode == "ELIG") { e.FilesYN = false; e.SensitiveYN = false; }
+        if (e.ValidFrom is not null && e.ValidTo is not null && e.ValidTo < e.ValidFrom) { Toast.Show("Valid to is before valid from", error: true); return; }
+        if (await RunAsync(async () =>
+        {
+            await AdminRepo.SaveRightAsync(e, Ua.Upn);
+            await Repo.AuditAsync(Ua.Upn, e.RightsId == 0 ? "RIGHTS_ADD" : "RIGHTS_EDIT", "user_rights", e.Principal, null,
+                $"{e.RoleCode} {e.ScopeLevel} {e.ScopeValue} doc {e.DocTypeId} group {e.GroupCode} edit {e.EditYN} approve {e.ApproveYN} files {e.FilesYN} sensitive {e.SensitiveYN} valid {Fmt.D(e.ValidFrom)}..{Fmt.D(e.ValidTo)} active {e.ActiveYN}");
+        }))
+        {
+            Toast.Show($"Grant saved for {e.Principal}");
+            _edit = null;
+            Me.Reset();
+            await ReloadAsync();
+        }
+    }
+}

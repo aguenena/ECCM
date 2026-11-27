@@ -1,0 +1,77 @@
+@page "/shipments/{Id:int}/print"
+@inject ShipmentRepository Ships
+@inject IJSRuntime JS
+
+<PageTitle>ECCM · @(_s?.ShipmentNo) record</PageTitle>
+
+<section class="wrap">
+    <div class="head">
+        <div><div class="crumb"><a href="/shipments/@Id">Back to checklist</a></div><h1>Shipment record preview</h1><p>Prints to PDF on Letter (US) or A4 for FAA or client requests (browser print → Save as PDF).</p></div>
+        <div class="btns"><button class="btn primary" @onclick="Print">Print / save PDF</button></div>
+    </div>
+    <PageStatus Loading="Loading" Error="@Error" />
+    @if (_s is not null)
+    {
+        var sh = Holder(_s.ShipperEmployeeId);
+        var ck = Holder(_s.CheckerEmployeeId);
+        <div class="sheet">
+            <div class="row">
+                <div><h2>Dangerous Goods Shipping Checklist</h2><div style="color:#4a5866">F 101 Rev 2 · IATA DGR · @_s.ModeName</div></div>
+                <div style="text-align:right"><img src="img/amspec.png" alt="AmSpec" style="height:46px;width:auto"></div>
+            </div>
+            <hr style="border:0;border-top:2px solid #8a2a2b;margin:18px 0">
+            <div class="row">
+                <dl class="kv"><dt>Shipment</dt><dd>@_s.ShipmentNo</dd><dt>Date</dt><dd>@_s.ShipDate.ToString("dd-MMM-yyyy")</dd><dt>Location</dt><dd>@Fmt.Dash(_s.LocationName)</dd><dt>File no.</dt><dd>@Fmt.Dash(_s.FileNumber)</dd></dl>
+                <dl class="kv"><dt>UN / ID</dt><dd>@Fmt.Dash(_s.UnNumber)</dd><dt>PSN</dt><dd>@Fmt.Dash(_s.ProperShippingName)</dd><dt>Tracking</dt><dd>@Fmt.Dash(_s.Carrier) @_s.TrackingNo</dd><dt>Destination</dt><dd>@Fmt.Dash(_s.Destination)</dd></dl>
+            </div>
+            <div style="margin-top:20px" class="tbl"><table>
+                <thead><tr><th>Section</th><th class="r">Items</th><th class="r">Yes</th><th class="r">No</th><th>Result</th></tr></thead>
+                <tbody>
+                    @foreach (var g in _items.GroupBy(i => (i.GroupSort, i.GroupName)).OrderBy(g => g.Key.GroupSort))
+                    {
+                        var ids = g.Select(i => i.ItemId).ToHashSet();
+                        var a = _ans.Where(x => ids.Contains(x.ItemId)).ToList();
+                        var yes = a.Count(x => x.ShipperAnswer == "Y" && x.CheckerAnswer == "Y");
+                        var no = a.Count(x => x.ShipperAnswer == "N" || x.CheckerAnswer == "N");
+                        <tr><td>@g.Key.GroupName</td><td class="num r">@g.Count()</td><td class="num r">@yes</td><td class="num r">@no</td><td>@(no > 0 ? "Fail" : yes == g.Count() ? "Pass" : "Incomplete")</td></tr>
+                    }
+                </tbody>
+            </table></div>
+            <div style="margin-top:16px;color:#4a5866">Evidence attached: @(_evidence.Count == 0 ? "none" : string.Join(", ", _evTypes.Where(t => _evidence.Any(e => e.EvidenceTypeId == t.EvidenceTypeId)).Select(t => t.EvidenceName.ToLowerInvariant()))).</div>
+            <div style="margin-top:22px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+                <span style="color:#4a5866">Prepared by a certified shipper and checked by a second certified person.</span>
+                <span class="stamp">@(_s.State switch { "SHIPPED" => "ACCEPTED", "REJECTED" => "REJECTED", "BLOCKED" => "BLOCKED", "CANCELLED" => "CANCELLED", _ => "DRAFT" })</span>
+            </div>
+            <div class="sig"><div>Shipper · @Fmt.Dash(_s.ShipperName) · @sh</div><div>Checker · @Fmt.Dash(_s.CheckerName) · @ck</div></div>
+            <div class="sig" style="margin-top:28px"><div>Manager attestation · @Fmt.Dash(_s.AttestedBy) @Fmt.Dt(_s.AttestedOn)</div><div>@(_s.IsLocked ? "Recorded in ECCM · locked" : "Recorded in ECCM")</div></div>
+            @if (!string.IsNullOrEmpty(_s.StateReason)) { <div style="margin-top:14px;color:#8a2a2b">@_s.StateReason</div> }
+        </div>
+    }
+</section>
+
+@code {
+    [Parameter] public int Id { get; set; }
+    private ShipmentRow? _s;
+    private List<ChecklistItem> _items = [];
+    private List<ShipmentAnswer> _ans = [];
+    private List<EvidenceType> _evTypes = [];
+    private List<EvidenceRow> _evidence = [];
+
+    protected override async Task LoadAsync()
+    {
+        _s = await Ships.GetAsync(Ua, Id) ?? throw new InvalidOperationException("Shipment not found or outside your scope.");
+        _items = await Ships.ChecklistItemsAsync();
+        _ans = await Ships.AnswersAsync(Id);
+        _evTypes = await Ships.EvidenceTypesAsync();
+        _evidence = await Ships.EvidenceAsync(Id);
+    }
+
+    private string Holder(int? employeeId)
+    {
+        if (employeeId is null || _s is null) return "—";
+        var c = Ws.CurrentOf(employeeId.Value).Where(x => x.DocCode == "DG" && x.CategoryId == _s.CategoryId).OrderByDescending(x => x.ExpiresOn).FirstOrDefault();
+        return c is null ? "no certificate" : $"{c.CategoryName?.Split(' ').LastOrDefault()} exp. {c.ExpiresOn:dd-MMM-yyyy}";
+    }
+
+    private async Task Print() => await JS.InvokeVoidAsync("eccm.print");
+}

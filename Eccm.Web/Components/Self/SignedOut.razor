@@ -1,0 +1,18 @@
+@page "/signed-out"
+@attribute [AllowAnonymous]
+@attribute [ExcludeFromInteractiveRouting]
+
+<PageTitle>ECCM · Signed out</PageTitle>
+
+<section class="wrap" style="max-width:560px">
+    <div class="head"><div><h1>@(Reason == "idle" ? "Signed out after inactivity" : "Signed out")</h1>
+        <p>@(Reason == "idle" ? "Nothing happened on the page for a while, so we closed your session to protect your records." : "Your ECCM session has ended.")</p></div></div>
+    <div class="panel"><div class="pb stack">
+        <a class="btn primary" href="/account/signin?returnUrl=%2Fme">Sign in again</a>
+        <div class="crumb">On a shared or public device, also close the browser.</div>
+    </div></div>
+</section>
+
+@code {
+    [SupplyParameterFromQuery(Name = "reason")] public string? Reason { get; set; }
+}

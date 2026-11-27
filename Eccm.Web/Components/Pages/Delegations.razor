@@ -1,0 +1,297 @@
+@page "/delegations"
+@inject AdminLogRepository Logs
+
+<PageTitle>ECCM · Delegations</PageTitle>
+
+<section class="wrap">
+    <div class="head">
+        <div><h1>Delegations</h1><p>Name a backup while you are away, from the first to the last day; it ends by itself. <b>Team</b>: a manager's backup gets the whole team with the manager's rights (see, add, verify, documents as for managers), never their own record. <b>Grant</b>: the backup gets a dated copy of one grant (same role, place and documents, never wider). Nothing delegated can be delegated again. @(Ua.IsAdmin ? "Admins see every delegation and can delegate for anyone." : "You see the delegations you gave and the ones given to you.")</p></div>
+        <div class="btns">
+            @if (_teams.Count > 0) { <button class="btn primary" @onclick="NewTeam">@(Ua.IsAdmin ? "Delegate a team" : "Delegate my team")</button> }
+            @if (_sources.Count > 0) { <button class="btn" @onclick="New">Delegate a grant</button> }
+        </div>
+    </div>
+    <PageStatus Loading="Loading" Error="@Error" />
+
+    @if (!Loading && Error is null)
+    {
+        if (_team is not null)
+        {
+            <div class="panel"><div class="ph"><h2>Delegate @(Ua.IsAdmin ? "a team" : "my team")</h2><span class="crumb">manager access · at most @_maxDays days · cfg DELEGATION_MAX_DAYS</span></div>
+                <div class="inline-form">
+                    <div class="field" style="min-width:300px"><label class="label">Manager</label>
+                        @if (_teams.Count == 1)
+                        {
+                            <input value="@($"{_teams[0].Principal} · team of {_teams[0].Team}")" disabled>
+                        }
+                        else
+                        {
+                            <select @bind="_team.Manager"><option value="">—</option>
+                                @foreach (var t in _teams) { <option value="@t.Principal">@($"{t.Principal} · team of {t.Team}")</option> }
+                            </select>
+                        }
+                        <span class="hint">HR reporting line and branch manager teams (Users &amp; scope → Managers)</span></div>
+                    <div class="field" style="min-width:260px"><label class="label">Backup (UPN)</label><input @bind="_team.Backup" placeholder="name@amspecgroup.com"></div>
+                    <div class="field"><label class="label">First day</label><input type="date" @bind="_team.From"></div>
+                    <div class="field"><label class="label">Last day</label><input type="date" @bind="_team.To"></div>
+                    <div class="field" style="min-width:240px"><label class="label">Reason</label><input @bind="_team.Reason" placeholder="e.g. annual leave"></div>
+                    <button class="btn primary" @onclick="SaveTeam">Delegate</button>
+                    <button class="btn ghost" @onclick="() => _team = null">Cancel</button>
+                </div>
+            </div>
+        }
+        if (_edit is not null)
+        {
+            var src = _sources.FirstOrDefault(s => s.RightsId == _edit.SourceId);
+            <div class="panel"><div class="ph"><h2>New delegation</h2><span class="crumb">at most @_maxDays days · cfg DELEGATION_MAX_DAYS</span></div>
+                <div class="inline-form">
+                    <div class="field" style="min-width:340px"><label class="label">Grant to delegate</label>
+                        <select @bind="_edit.SourceId"><option value="0">—</option>
+                            @foreach (var s in _sources) { <option value="@s.RightsId">@GrantLabel(s)</option> }
+                        </select>
+                        @if (src?.ValidTo is not null) { <span class="hint">the grant ends @Fmt.D(src.ValidTo); the delegation can't run longer</span> }</div>
+                    <div class="field" style="min-width:260px"><label class="label">Backup (UPN)</label><input @bind="_edit.Backup" placeholder="name@amspecgroup.com"></div>
+                    <div class="field"><label class="label">First day</label><input type="date" @bind="_edit.From"></div>
+                    <div class="field"><label class="label">Last day</label><input type="date" @bind="_edit.To"></div>
+                    <div class="field" style="min-width:240px"><label class="label">Reason</label><input @bind="_edit.Reason" placeholder="e.g. annual leave"></div>
+                    <button class="btn primary" @onclick="Save">Delegate</button>
+                    <button class="btn ghost" @onclick="() => _edit = null">Cancel</button>
+                </div>
+            </div>
+        }
+
+        <div class="panel"><div class="ph"><h2>Team (manager access)</h2><span class="crumb">eccm.cfg_manager_delegations · access via DELEGATED</span></div><div class="tbl"><table>
+            <thead><tr><th>Backup</th><th>Manager</th><th class="r">Team</th><th>Period</th><th>Status</th><th>Reason</th><th>Set by</th><th></th></tr></thead>
+            <tbody>
+                @foreach (var d in _teamRows)
+                {
+                    var st = Status(d.ActiveYN, d.ValidFrom, d.ValidTo);
+                    <tr style="@(st == "Ended" ? "opacity:.55" : "")">
+                        <td>@d.BackupPrincipal</td>
+                        <td>@d.ManagerPrincipal</td>
+                        <td class="num r">@d.Team</td>
+                        <td class="num">@Fmt.D(d.ValidFrom) → @Fmt.D(d.ValidTo)</td>
+                        <td><span class="chip @(st == "Active" ? "ok" : st == "Scheduled" ? "info" : "neutral")">@st</span></td>
+                        <td class="wrapt">@d.Reason</td>
+                        <td class="crumb">@d.CreatedBy · @Fmt.D(d.CreatedOn)
+                            @if (!d.ActiveYN && d.ModifiedBy is not null) { <div>ended by @d.ModifiedBy · @Fmt.D(d.ModifiedOn)</div> }</td>
+                        <td>@if (st != "Ended" && (Ua.IsAdmin || Mine(d.ManagerPrincipal) || Mine(d.BackupPrincipal))) { <button class="btn sm ghost" @onclick="() => EndTeam(d)">End now</button> }</td>
+                    </tr>
+                }
+                @if (_teamRows.Count == 0) { <tr><td colspan="8" class="empty">No team delegations yet.</td></tr> }
+            </tbody>
+        </table></div></div>
+
+        <div class="panel"><div class="ph"><h2>Grants</h2><span class="crumb">eccm.cfg_user_rights · delegated by</span></div><div class="tbl"><table>
+            <thead><tr><th>Backup</th><th>Delegated by</th><th>Role</th><th>Scope</th><th>Documents</th><th>Rights</th><th>Period</th><th>Status</th><th>Reason</th><th>Set by</th><th></th></tr></thead>
+            <tbody>
+                @foreach (var d in _rows)
+                {
+                    var st = Status(d);
+                    <tr style="@(st == "Ended" ? "opacity:.55" : "")">
+                        <td>@d.BackupPrincipal</td>
+                        <td>@d.DelegatedFrom</td>
+                        <td><span class="chip neutral">@RoleName(d.RoleCode)</span></td>
+                        <td>@(d.ScopeLevel == "ALL" ? "Global" : $"{d.ScopeLevel.ToLowerInvariant()} · {d.ScopeValue}")</td>
+                        <td>@(d.DocCode ?? (d.GroupCode is null ? "All" : "Group " + d.GroupCode))</td>
+                        <td class="crumb">@Ticks(d.EditYN, d.ApproveYN, d.FilesYN, d.SensitiveYN)</td>
+                        <td class="num">@Fmt.D(d.ValidFrom) → @Fmt.D(d.ValidTo)</td>
+                        <td><span class="chip @(st == "Active" ? "ok" : st == "Scheduled" ? "info" : "neutral")">@st</span></td>
+                        <td class="wrapt">@Fmt.Dash(d.GrantReason)</td>
+                        <td class="crumb">@d.CreatedBy · @Fmt.D(d.CreatedOn)
+                            @if (!d.ActiveYN && d.ModifiedBy is not null) { <div>ended by @d.ModifiedBy · @Fmt.D(d.ModifiedOn)</div> }</td>
+                        <td>@if (st != "Ended" && CanEnd(d)) { <button class="btn sm ghost" @onclick="() => End(d)">End now</button> }</td>
+                    </tr>
+                }
+                @if (_rows.Count == 0) { <tr><td colspan="11" class="empty">No grant delegations yet.</td></tr> }
+            </tbody>
+        </table></div></div>
+
+        @if (_sources.Count == 0 && _teams.Count == 0 && !Ua.IsAdmin)
+        {
+            <div class="note info"><div><b>Nothing to delegate</b> Managers can delegate their own team (HR reporting line or branch manager); stewards their own grants. A team or grant that was delegated to you can't be passed on.</div></div>
+        }
+        <div class="note info"><div><b>How it works</b> The backup's access starts on the first day and stops after the last day without anyone acting; changes apply at their next page load. A team delegation follows the team as HR changes it. Every delegation and early end is in the audit log (DELEGATE_ADD / DELEGATE_END, TEAM_DELEGATE_ADD / TEAM_DELEGATE_END).</div></div>
+    }
+</section>
+
+@code {
+    private sealed class Draft
+    {
+        public int SourceId { get; set; }
+        public string Backup { get; set; } = "";
+        public DateTime From { get; set; }
+        public DateTime To { get; set; }
+        public string Reason { get; set; } = "";
+    }
+
+    private sealed class TeamDraft
+    {
+        public string Manager { get; set; } = "";
+        public string Backup { get; set; } = "";
+        public DateTime From { get; set; }
+        public DateTime To { get; set; }
+        public string Reason { get; set; } = "";
+    }
+
+    private List<DelegationRow> _rows = [];
+    private List<TeamDelegationRow> _teamRows = [];
+    private List<(string Principal, int Team)> _teams = [];
+    private TeamDraft? _team;
+    private List<UserRight> _sources = [];
+    private Draft? _edit;
+    private int _maxDays = 90;
+
+    private static string RoleName(string code) => code switch { "STEWARD" => "Steward", "VIEWER" => "Viewer", "ELIG" => "Eligibility", "PRIVACY" => "Privacy", _ => code };
+
+    private static string Ticks(bool edit, bool approve, bool files, bool sensitive) =>
+        string.Join(" · ", new[] { edit ? "add / edit" : null, approve ? "verify" : null, files ? "documents" : null, sensitive ? "sensitive" : null }
+                           .Where(x => x is not null)) is { Length: > 0 } s ? s : "view";
+
+    private string GrantLabel(UserRight r) =>
+        $"{(Ua.IsAdmin ? r.Principal + " · " : "")}{RoleName(r.RoleCode)} · {(r.ScopeLevel == "ALL" ? "Global" : $"{r.ScopeLevel.ToLowerInvariant()} {r.ScopeValue}")} · {r.DocCode ?? (r.GroupCode is null ? "all types" : "group " + r.GroupCode)}";
+
+    private string Status(DelegationRow d) => Status(d.ActiveYN, d.ValidFrom, d.ValidTo);
+
+    private string Status(bool active, DateTime? from, DateTime? to) =>
+        !active || (to is DateTime t && t.Date < Today) ? "Ended"
+        : from is DateTime f && f.Date > Today ? "Scheduled" : "Active";
+
+    private bool Mine(string? principal) => principal is not null && Ua.Principals.Contains(principal, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Admins, the person who delegated, or the backup (handing it back).</summary>
+    private bool CanEnd(DelegationRow d) => Ua.IsAdmin || Mine(d.DelegatedFrom) || Mine(d.BackupPrincipal);
+
+    protected override async Task LoadAsync()
+    {
+        _maxDays = int.TryParse(Ws.Cfg.GetValueOrDefault("DELEGATION_MAX_DAYS"), out var m) && m > 0 ? m : 90;
+        _rows = await Logs.DelegationsAsync(Ua.IsAdmin ? null : Ua.Principals);
+        _teamRows = await Logs.TeamDelegationsAsync(Ua.IsAdmin ? null : Ua.Principals);
+        _teams = await Logs.TeamsAsync(Ua.IsAdmin ? null : Ua.Principals);      // real teams only, never a delegated one
+        if (Ua.IsAdmin)
+            _sources = await Logs.DelegableAsync(null);
+        else
+        {
+            // own grants whose role allows DELEGATE (v_user_rights_effective.can_delegate)
+            var allowed = Ua.Rights.Where(r => r.CanDelegate && r.DelegatedFrom is null).Select(r => r.RightsId).ToHashSet();
+            _sources = allowed.Count == 0 ? [] : (await Logs.DelegableAsync(Ua.Principals)).Where(r => allowed.Contains(r.RightsId)).ToList();
+        }
+    }
+
+    private void NewTeam()
+    {
+        _edit = null;
+        _team = new TeamDraft { Manager = _teams.Count == 1 ? _teams[0].Principal : "", From = Today, To = Today.AddDays(13) };
+    }
+
+    private async Task SaveTeam()
+    {
+        if (_team is null) return;
+        var e = _team;
+        var manager = _teams.FirstOrDefault(t => string.Equals(t.Principal, e.Manager, StringComparison.OrdinalIgnoreCase));
+        var backup = e.Backup.Trim();
+        string? problem =
+            manager.Principal is null ? "Pick the manager whose team to delegate"
+            : backup.Length < 3 || !backup.Contains('@') ? "Type the backup's UPN (name@amspecgroup.com)"
+            : string.Equals(backup, manager.Principal, StringComparison.OrdinalIgnoreCase) ? "The backup can't be the manager"
+            : e.From.Date < Today ? "The first day can't be in the past"
+            : e.To.Date < e.From.Date ? "The last day is before the first day"
+            : (e.To.Date - e.From.Date).Days + 1 > _maxDays ? $"At most {_maxDays} days"
+            : string.IsNullOrWhiteSpace(e.Reason) ? "Give a reason (e.g. annual leave)"
+            : _teamRows.Any(d => d.ActiveYN && Status(d.ActiveYN, d.ValidFrom, d.ValidTo) != "Ended"
+                                 && string.Equals(d.ManagerPrincipal, manager.Principal, StringComparison.OrdinalIgnoreCase)
+                                 && string.Equals(d.BackupPrincipal, backup, StringComparison.OrdinalIgnoreCase)
+                                 && d.ValidFrom <= e.To.Date && d.ValidTo >= e.From.Date)
+                ? "This team is already delegated to that person for part of this period"
+            : null;
+        if (problem is not null) { Toast.Show(problem, error: true); return; }
+
+        if (await RunAsync(async () =>
+        {
+            var id = await Logs.DelegateTeamAsync(manager.Principal, backup, e.From, e.To, e.Reason, Ua.Upn);
+            if (id == 0) throw new InvalidOperationException($"{manager.Principal} has no team any more (manager list refreshed). Reload the page.");
+            await Repo.AuditAsync(Ua.Upn, "TEAM_DELEGATE_ADD", "manager_delegations", id.ToString(), null,
+                $"team of {manager.Principal} ({manager.Team}) -> {backup} {Fmt.D(e.From)}..{Fmt.D(e.To)} · {e.Reason.Trim()}");
+        }))
+        {
+            Toast.Show($"Team of {manager.Team} delegated to {backup} until {Fmt.D(e.To)}");
+            _team = null;
+            await ReloadAsync(false);
+        }
+    }
+
+    private async Task EndTeam(TeamDelegationRow d)
+    {
+        if (!(Ua.IsAdmin || Mine(d.ManagerPrincipal) || Mine(d.BackupPrincipal))) return;
+        if (await RunAsync(async () =>
+        {
+            await Logs.EndTeamDelegationAsync(d.DelegationId, Ua.Upn);
+            await Repo.AuditAsync(Ua.Upn, "TEAM_DELEGATE_END", "manager_delegations", d.DelegationId.ToString(), null,
+                $"team of {d.ManagerPrincipal} -> {d.BackupPrincipal} ended early (was {Fmt.D(d.ValidFrom)}..{Fmt.D(d.ValidTo)})");
+        }))
+        {
+            Toast.Show($"Team delegation to {d.BackupPrincipal} ended");
+            await ReloadAsync(false);
+        }
+    }
+
+    private void New()
+    {
+        _team = null;
+        _edit = new Draft { SourceId = _sources.Count == 1 ? _sources[0].RightsId : 0, From = Today, To = Today.AddDays(13) };
+    }
+
+    private async Task Save()
+    {
+        if (_edit is null) return;
+        var e = _edit;
+        var src = _sources.FirstOrDefault(s => s.RightsId == e.SourceId);
+        var backup = e.Backup.Trim();
+        string? problem =
+            src is null ? "Pick the grant to delegate"
+            : backup.Length < 3 || !backup.Contains('@') ? "Type the backup's UPN (name@amspecgroup.com)"
+            : string.Equals(backup, src.Principal, StringComparison.OrdinalIgnoreCase) ? "The backup can't be the grant holder"
+            : e.From.Date < Today ? "The first day can't be in the past"
+            : e.To.Date < e.From.Date ? "The last day is before the first day"
+            : (e.To.Date - e.From.Date).Days + 1 > _maxDays ? $"At most {_maxDays} days"
+            : src.ValidTo is DateTime end && e.To.Date > end.Date ? $"The grant itself ends {Fmt.D(end)}"
+            : string.IsNullOrWhiteSpace(e.Reason) ? "Give a reason (e.g. annual leave)"
+            : _rows.Any(d => d.ActiveYN && string.Equals(d.BackupPrincipal, backup, StringComparison.OrdinalIgnoreCase)
+                             && string.Equals(d.DelegatedFrom, src.Principal, StringComparison.OrdinalIgnoreCase)
+                             && Status(d) != "Ended" && d.RoleCode == src.RoleCode && d.ScopeLevel == src.ScopeLevel && d.ScopeValue == src.ScopeValue
+                             && d.DocCode == src.DocCode && d.GroupCode == src.GroupCode
+                             && d.ValidFrom <= e.To.Date && d.ValidTo >= e.From.Date)
+                ? "This grant is already delegated to that person for part of this period"
+            : null;
+        if (problem is not null) { Toast.Show(problem, error: true); return; }
+
+        int id = 0;
+        if (await RunAsync(async () =>
+        {
+            id = await Logs.DelegateAsync(src!.RightsId, backup, e.From, e.To, e.Reason, Ua.Upn);
+            if (id == 0) throw new InvalidOperationException("That grant can no longer be delegated (ended, changed or itself a delegation). Reload the page.");
+            await Repo.AuditAsync(Ua.Upn, "DELEGATE_ADD", "user_rights", id.ToString(), null,
+                $"grant {src.RightsId} of {src.Principal} -> {backup} {Fmt.D(e.From)}..{Fmt.D(e.To)} {src.RoleCode} {src.ScopeLevel} {src.ScopeValue} doc {src.DocTypeId} group {src.GroupCode} · {e.Reason.Trim()}");
+        }))
+        {
+            Toast.Show($"Delegated to {backup} until {Fmt.D(e.To)}");
+            _edit = null;
+            await ReloadAsync(false);
+        }
+    }
+
+    private async Task End(DelegationRow d)
+    {
+        if (!CanEnd(d)) return;
+        if (await RunAsync(async () =>
+        {
+            await Logs.EndDelegationAsync(d.RightsId, Ua.Upn);
+            await Repo.AuditAsync(Ua.Upn, "DELEGATE_END", "user_rights", d.RightsId.ToString(), null,
+                $"{d.DelegatedFrom} -> {d.BackupPrincipal} ended early (was {Fmt.D(d.ValidFrom)}..{Fmt.D(d.ValidTo)})");
+        }))
+        {
+            Toast.Show($"Delegation to {d.BackupPrincipal} ended");
+            await ReloadAsync(false);
+        }
+    }
+}

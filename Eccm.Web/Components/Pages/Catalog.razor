@@ -1,0 +1,565 @@
+@page "/catalog"
+@inject AdminRepository Admin
+@inject RolloutRepository RolloutRepo
+
+<PageTitle>ECCM · Credential catalog</PageTitle>
+
+<section class="wrap wide">
+    <div class="head">
+        <div><h1>Credential catalog</h1><p>Credential Group → Type → Variant: validity, renewal lead time, image upload, data class, scope and who verifies · the group sets who sees what · data, not code</p></div>
+        @if (Ua.IsAdmin) { <div class="btns"><button class="btn primary" @onclick="() => _adding = !_adding">@(_adding ? "Close" : "Add type")</button></div> }
+    </div>
+    <PageStatus Loading="Loading" Error="@Error" />
+
+    @if (!Loading && Error is null)
+    {
+        if (_adding)
+        {
+            <div class="panel"><div class="ph"><h2>New ECCM type</h2><span class="crumb">ids from 1000 up, never clash with SharePoint inf_certificates</span></div>
+                <div class="inline-form">
+                    <div class="field"><label class="label">Code</label><input @bind="_new.DocCode" class="mono" placeholder="JIPASS"></div>
+                    <div class="field" style="min-width:220px"><label class="label">Name</label><input @bind="_new.DocName" placeholder="Jurong Island Pass"></div>
+                    <div class="field"><label class="label">Group</label><select @bind="_new.GroupCode"><option value="">choose…</option>@foreach (var g in _groups) { <option value="@g.GroupCode">@g.GroupName</option> }</select></div>
+                    <div class="field"><label class="label">Validity (months)</label><input type="number" @bind="_new.ValidityMonths"></div>
+                    <div class="field"><label class="label">Scope</label><select @bind="_new.ScopeLevel">@foreach (var l in Levels) { <option>@l</option> }</select></div>
+                    <div class="field"><label class="label">Class</label><select @bind="_new.DataClass"><option>C2</option><option>C3</option><option>C4</option></select></div>
+                    <div class="field"><label class="label">Image</label><select @bind="_new.ImageUpload"><option value="REQUIRED">Required</option><option value="OPTIONAL">Optional</option><option value="NOT_ALLOWED">Not allowed</option></select></div>
+                    <button class="btn primary" disabled="@(string.IsNullOrWhiteSpace(_new.DocCode) || string.IsNullOrWhiteSpace(_new.DocName) || (_groups.Count > 0 && string.IsNullOrWhiteSpace(_new.GroupCode)))" @onclick="AddType">Save</button>
+                </div>
+            </div>
+        }
+        @if (_groups.Count > 0)
+        {
+            <div class="panel"><div class="ph"><h2>Credential groups · security</h2><span class="crumb">every type inherits its group's profile · a type's class is never below its group's · confidential = above status only with a sensitive grant</span></div><div class="tbl"><table class="matrix">
+                <thead><tr><th>Group</th><th>Class</th><th>Types</th>@foreach (var r in GroupRoles) { <th>@r.Label</th> }</tr></thead>
+                <tbody>
+                    @foreach (var g in _groups)
+                    {
+                        <tr>
+                            <td><b>@g.GroupName</b>@if (g.ConfidentialYN) { <span class="chip bad" style="margin-left:6px">confidential</span> }<div class="crumb">@g.GroupDescription</div></td>
+                            <td><span class="chip @Fmt.ClassChip(g.DataClass)">@g.DataClass</span></td>
+                            <td class="num" title="active / all">@($"{_types.Count(x => x.GroupCode == g.GroupCode && x.ActiveYN)} / {_types.Count(x => x.GroupCode == g.GroupCode)}")</td>
+                            @foreach (var r in GroupRoles)
+                            {
+                                var a = _access.FirstOrDefault(x => x.GroupCode == g.GroupCode && x.RoleCode == r.Code);
+                                <td title="@a?.Note">
+                                    @if (a is null) { <span class="crumb">—</span> }
+                                    else if (Ua.IsAdmin)
+                                    {
+                                        <select class="cell" value="@a.AccessLevel" @onchange="e => SetAccess(a, e.Value?.ToString(), a.UploadYN, a.ApproveYN)">
+                                            @foreach (var l in AccessLevels) { <option value="@l">@l.ToLowerInvariant()</option> }
+                                        </select>
+                                        <div class="crumb" style="white-space:nowrap">
+                                            <label title="may add / upload"><input type="checkbox" checked="@a.UploadYN" @onchange="e => SetAccess(a, a.AccessLevel, e.Value is true, a.ApproveYN)"> up</label>
+                                            <label title="may verify"><input type="checkbox" checked="@a.ApproveYN" @onchange="e => SetAccess(a, a.AccessLevel, a.UploadYN, e.Value is true)"> verify</label>
+                                        </div>
+                                    }
+                                    else
+                                    {
+                                        <span class="chip @(a.AccessLevel switch { "FILES" => "ok", "DETAILS" => "info", "STATUS" => "warn", _ => "neutral" })">@a.AccessLevel.ToLowerInvariant()</span>
+                                        <div class="crumb">@(a.UploadYN ? "upload" : "")@(a.UploadYN && a.ApproveYN ? " · " : "")@(a.ApproveYN ? "verify" : "")</div>
+                                    }
+                                </td>
+                            }
+                        </tr>
+                    }
+                </tbody>
+            </table></div><div class="strip"><span><b>none</b> hidden · <b>status</b> valid / expiring / missing · <b>details</b> number, dates, issuer · <b>files</b> the document · admins: Entra group (cfg ADMIN_SEES_CONFIDENTIAL_YN = @(Ws.Cfg.GetValueOrDefault("ADMIN_SEES_CONFIDENTIAL_YN") ?? "0"))</span></div></div>
+        }
+        <div class="panel"><div class="tbl"><table class="cat-tbl">
+            <thead><tr><th>Active</th><th>Code</th><th>Credential</th><th>Group</th><th class="r">Validity</th><th class="r">Lead</th><th>Image upload</th><th>Class</th><th>Scope</th><th>Verified by</th><th title="Employees may upload it themselves on My credentials">Employee upload</th><th>Phase</th><th class="r">Records</th></tr></thead>
+            @foreach (var t in _types)
+            {
+                var newGroup = _groups.Count > 0 && (t == _types[0] || _types[_types.IndexOf(t) - 1].GroupCode != t.GroupCode);
+                var grp = _groups.FirstOrDefault(g => g.GroupCode == t.GroupCode);
+                if (newGroup)
+                {
+                    <tbody class="cat-gap"><tr><td colspan="13"></td></tr></tbody>
+                    <tbody><tr><td colspan="13" style="padding-top:14px"><h2 style="margin:0">@(grp?.GroupName ?? "No group yet - assign one (Edit)")</h2>
+                        @if (grp is not null) { <span class="crumb">@grp.GroupCode · @grp.DataClass@(grp.ConfidentialYN ? " · confidential" : "")</span> }</td></tr></tbody>
+                }
+                var editing = _edit?.DocTypeId == t.DocTypeId;
+                var links = _links.Where(b => b.DocTypeId == t.DocTypeId).ToList();
+                var rules = _rules.Where(r => r.DocTypeId == t.DocTypeId).ToList();
+                var add = AddState(t.DocTypeId);
+                var ff = FlagState(t);
+                <tbody class="cat-gap"><tr><td colspan="13"></td></tr></tbody>
+                <tbody class="cat-group @(t.ActiveYN ? "" : "off")">
+                    <tr class="cat-head" style="@(t.ActiveYN ? "" : "opacity:.55")">
+                        <td>
+                            @if (Ua.IsAdmin)
+                            {
+                                <button class="chip @(t.ActiveYN ? "ok" : "neutral")" style="border:0;cursor:pointer" title="@(t.ActiveYN ? "Active - click to deactivate" : "Inactive - click to activate")" @onclick="() => ToggleType(t)">@(t.ActiveYN ? "Y" : "N")</button>
+                            }
+                            else
+                            {
+                                <span class="chip @(t.ActiveYN ? "ok" : "neutral")">@(t.ActiveYN ? "Y" : "N")</span>
+                            }
+                        </td>
+                        <td class="mono">
+                            <b>@t.DocCode</b>
+                            @if (Ua.IsAdmin)
+                            {
+                                if (editing)
+                                {
+                                    <div class="btns" style="flex-wrap:nowrap;margin-top:6px"><button class="btn sm primary" @onclick="Save">Save</button><button class="btn sm ghost" @onclick="() => _edit = null">Cancel</button></div>
+                                }
+                                else
+                                {
+                                    <button class="btn sm ghost" style="margin-left:6px" @onclick="() => Edit(t)">Edit</button>
+                                }
+                            }
+                        </td>
+                        <td class="wrapc">@t.DocName</td>
+                        @if (editing && _edit is not null)
+                        {
+                            <td><select class="cell" @bind="_edit.GroupCode"><option value="">—</option>@foreach (var g in _groups) { <option value="@g.GroupCode">@g.GroupName</option> }</select></td>
+                            <td class="r"><input class="cell" type="number" style="width:60px" @bind="_edit.ValidityMonths"></td>
+                            <td class="r"><input class="cell" type="number" style="width:60px" @bind="_edit.RenewalLeadDays"></td>
+                            <td><select class="cell" @bind="_edit.ImageUpload"><option value="REQUIRED">Required</option><option value="OPTIONAL">Optional</option><option value="NOT_ALLOWED">Not allowed</option></select></td>
+                            <td><select class="cell" @bind="_edit.DataClass"><option>C1</option><option>C2</option><option>C3</option><option>C4</option></select></td>
+                            <td><select class="cell" @bind="_edit.ScopeLevel">@foreach (var l in Levels) { <option>@l</option> }</select><input class="cell" style="width:70px" placeholder="value" @bind="_edit.DefaultScopeValue"><input class="cell" style="width:120px" placeholder="also allowed, e.g. CITY,STATE" title="Other scope levels a credential of this type may use (comma list)" @bind="_edit.AllowedScopeLevels"></td>
+                            <td><input class="cell" @bind="_edit.VerifierRole"></td>
+                            <td class="c"><input type="checkbox" @bind="_edit.SelfUploadYN" disabled="@(_edit.DataClass is "C3" or "C4")" title="C3 / C4 types are never self-uploaded"></td>
+                            <td><select class="cell" @bind="_edit.Phase"><option value="">—</option>@foreach (var w in Waves) { <option>@w</option> }</select></td>
+                            <td class="num r">@t.Credentials</td>
+                        }
+                        else
+                        {
+                            <td class="wrapc">@Fmt.Dash(t.GroupName ?? t.Family)</td>
+                            <td class="num r">@(t.ValidityMonths is null ? "per document" : $"{t.ValidityMonths} mo")</td>
+                            <td class="num r">@(t.RenewalLeadDays is null ? "—" : $"{t.RenewalLeadDays} d")</td>
+                            <td>@(t.ImageUpload switch { "REQUIRED" => "Required", "NOT_ALLOWED" => "Not allowed", "OPTIONAL" => "Optional", _ => "—" })</td>
+                            <td><span class="chip @Fmt.ClassChip(t.DataClass)">@t.DataClass</span></td>
+                            <td>@(t.ScopeLevel.ToLowerInvariant() + (t.DefaultScopeValue is null ? "" : " · " + t.DefaultScopeValue))@if (!string.IsNullOrEmpty(t.AllowedScopeLevels)) { <div class="crumb">per credential: @t.AllowedScopeLevels.ToLowerInvariant()</div> }</td>
+                            <td class="wrapc">@Fmt.Dash(t.VerifierRole)</td>
+                            <td class="c">@(t.SelfUploadYN ? "Yes" : "—")</td>
+                            <td>@{ var phs = Ws.Rollout.PhasesOfType(t.DocTypeId); }
+                                @if (phs.Count == 0) { <span class="chip neutral" title="@(Ws.Rollout.Installed ? "in no roll-out phase: not gated, catalog Active only" : "")">@Fmt.Dash(t.Phase)</span> }
+                                else { foreach (var ph in phs) { <span class="chip @(ph.IsOn ? "info" : "neutral")" style="@(ph.PhaseCode == t.Phase ? "font-weight:700" : "")" title="@($"{ph.PhaseName} · {Rollout.StatusLabel(ph.Status)}{(ph.PhaseCode == t.Phase ? " · catalog phase" : "")}")">@ph.PhaseCode</span> } }
+                            </td>
+                            <td class="num r">@t.Credentials</td>
+                        }
+                    </tr>
+                    @foreach (var c in _cats.Where(c => c.DocTypeId == t.DocTypeId && !string.IsNullOrEmpty(c.CategoryName)))
+                    {
+                        <tr style="@(c.ActiveYN ? "" : "opacity:.55")">
+                            <td>
+                                @if (Ua.IsAdmin)
+                                {
+                                    <button class="chip @(c.ActiveYN ? "ok" : "neutral")" style="border:0;cursor:pointer" title="@(c.ActiveYN ? "Active variant - click to deactivate" : "Inactive variant - click to activate")" @onclick="() => ToggleCategory(t, c)">@(c.ActiveYN ? "Y" : "N")</button>
+                                }
+                                else
+                                {
+                                    <span class="chip @(c.ActiveYN ? "ok" : "neutral")">@(c.ActiveYN ? "Y" : "N")</span>
+                                }
+                            </td>
+                            <td></td><td class="crumb">↳ @c.CategoryName</td><td></td>
+                            <td class="num r crumb">@(c.ValidityMonths is null ? "" : $"{c.ValidityMonths} mo")</td><td></td><td></td><td></td>
+                            <td class="crumb">@(c.ScopeLevel is null ? "as type" : c.ScopeLevel.ToLowerInvariant() + (c.DefaultScopeValue is null ? "" : " · " + c.DefaultScopeValue))</td>
+                            <td></td><td></td><td></td><td class="num r crumb">@c.Credentials</td>
+                        </tr>
+                    }
+                    @if (Ua.IsAdmin)
+                    {
+                        var vf = VariantState(t.DocTypeId);
+                        <tr>
+                            <td></td>
+                            <td colspan="12" class="crumb">
+                                <span style="margin-right:6px">Add variant:</span>
+                                <input class="cell" style="width:200px" placeholder="e.g. Commercial (CDL)" @bind="vf.Name" @bind:event="oninput">
+                                <input class="cell" type="number" style="width:70px" placeholder="months" title="validity (empty = the type's)" @bind="vf.Validity">
+                                <select class="cell" @bind="vf.Scope"><option value="">scope as type</option>@foreach (var l in Levels) { <option>@l</option> }</select>
+                                @if (!string.IsNullOrEmpty(vf.Scope)) { <input class="cell" style="width:70px" placeholder="value" @bind="vf.Value"> }
+                                <button class="btn sm" disabled="@string.IsNullOrWhiteSpace(vf.Name)" @onclick="() => AddVariant(t, vf)">Add</button>
+                            </td>
+                        </tr>
+                    }
+                    <tr>
+                        <td></td>
+                        <td colspan="12" class="crumb">
+                            <span style="margin-right:6px">Issued by:</span>
+                            @foreach (var b in links)
+                            {
+                                <span class="chip neutral" style="margin:2px 4px 2px 0" title="@(b.LinkSource == "USED" ? "found on existing certificates" : b.LinkSource == "SP" ? "from SharePoint" : "added in ECCM")"><span>@b.CertBodyName</span>@if (Ua.IsAdmin) { <button class="linkbtn" style="margin-left:4px" title="Remove" @onclick="() => Unlink(t, b)">×</button> }</span>
+                            }
+                            @if (links.Count == 0) { <span>none linked - “Issued by” stays empty for this type</span> }
+                            @if (Ua.IsAdmin)
+                            {
+                                <select class="cell" style="margin-left:6px" value="" @onchange="e => Link(t, e)">
+                                    <option value="">+ add issuer…</option>
+                                    @foreach (var b in _allBodies.Where(x => !links.Any(l => l.CertBodyId == x.CertBodyId))) { <option value="@b.CertBodyId">@b.CertBodyName</option> }
+                                </select>
+                            }
+                        </td>
+                    </tr>
+                    <tr>
+                        <td></td>
+                        <td colspan="12" class="crumb">
+                            <span style="margin-right:6px">Applies to:</span>
+                            @foreach (var r in rules)
+                            {
+                                <span class="chip @(r.Requirement == "REQUIRED" ? "info" : "neutral")" style="margin:2px 4px 2px 0" title="@(r.Requirement == "REQUIRED" ? "Required for this role" : "Optional for this role") · @HeadCount(r) active staff"><span>@r.Label</span><span style="margin-left:4px;opacity:.7">@(r.Requirement == "REQUIRED" ? "required" : "optional")</span>@if (Ua.IsAdmin) { <button class="linkbtn" style="margin-left:4px" title="Remove" @onclick="() => RemoveRule(t, r)">×</button> }</span>
+                            }
+                            @if (rules.Count == 0) { <span>everyone (not targeted to a function or job title)</span> }
+                            @if (Ua.IsAdmin)
+                            {
+                                <select class="cell" style="margin-left:6px" @bind="add.By"><option value="ALL">All employees</option><option value="FUNCTION">Function</option><option value="JOB_TITLE">Job title</option></select>
+                                if (add.By != "ALL")
+                                {
+                                    <select class="cell" style="max-width:240px" @bind="add.Value">
+                                        <option value="">choose…</option>
+                                        <option value="*">@(add.By == "FUNCTION" ? $"All functions ({_functions.Sum(x => x.N)})" : $"All job titles ({_titles.Sum(x => x.N)})")</option>
+                                        @foreach (var v in add.By == "FUNCTION" ? _functions : _titles) { <option value="@v.Value">@($"{v.Value} ({v.N})")</option> }
+                                    </select>
+                                }
+                                <select class="cell" @bind="add.Requirement"><option value="REQUIRED">required</option><option value="OPTIONAL">optional</option></select>
+                                <button class="btn sm" disabled="@(add.By != "ALL" && string.IsNullOrWhiteSpace(add.Value))" @onclick="() => AddRule(t, add)">Add</button>
+                            }
+                        </td>
+                    </tr>
+                    <tr>
+                        <td></td>
+                        <td colspan="12" class="crumb">
+                            <span style="margin-right:6px">Employee flag:</span>
+                            @if (t.HasFlag)
+                            {
+                                <span class="chip info" style="margin:2px 6px 2px 0" title="flag code @(t.EmployeeFlagCode)">@t.FlagLabel</span>
+                                <span>only flagged people are in this programme · set on the employee card (Flags &amp; HR)</span>
+                            }
+                            else
+                            {
+                                <span>no flag · programme = Applies to (required) + everyone holding one</span>
+                            }
+                            @if (Ua.IsAdmin)
+                            {
+                                <label style="margin-left:12px;white-space:nowrap"><input type="checkbox" @bind="ff.On" /> use a flag</label>
+                                if (ff.On)
+                                {
+                                    <input class="cell" style="width:160px;margin-left:6px" placeholder="label, e.g. DG shipper" @bind="ff.Label" @bind:event="oninput">
+                                }
+                                <button class="btn sm" style="margin-left:6px" disabled="@(!FlagChanged(t, ff))" @onclick="() => SaveFlag(t, ff)">Save</button>
+                            }
+                        </td>
+                    </tr>
+                    @foreach (var feat in Ws.Rollout.FeaturesOf(t.DocTypeId))
+                    {
+                        @* app feature of this credential type (sql\10): an on / off switch, live wherever the type is rolled out *@
+                        <tr>
+                            <td></td>
+                            <td colspan="12" class="crumb">
+                                <span style="margin-right:6px">Feature:</span>
+                                <span class="chip @(feat.EnabledYN ? "ok" : "neutral")" style="margin:2px 6px 2px 0">@(feat.EnabledYN ? "On" : "Off")</span>
+                                <b>@feat.FeatureName</b>
+                                <span> · @(feat.EnabledYN ? $"live wherever {t.DocCode} is rolled out" : "hidden everywhere (side rail, Home, calendar); no new records")@(feat.ModifiedBy is null ? "" : $" · {feat.ModifiedBy} {Fmt.D(feat.ModifiedOn)}")</span>
+                                @if (Ua.IsAdmin)
+                                {
+                                    <button class="btn sm" style="margin-left:10px" @onclick="() => ToggleFeature(feat)">@(feat.EnabledYN ? "Switch off" : "Switch on")</button>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            }
+        </table></div><div class="strip"><span><b>Required</b> blocks submit without an image · <b>Optional</b> shows the upload area · <b>Not allowed</b> hides it and records number and expiry only</span></div></div>
+        <div class="note info"><div><b>Country rules still apply</b> Where the privacy rules forbid images for a country (e.g. NRIC copies in Singapore), the upload is hidden for C3 types even if the type allows it. Types 1–10 and variants 1–16 came from SharePoint; since sql\08 ECCM owns the whole catalog (the loader only adds rows SharePoint creates later). New types and variants get ids from 1000; planned types stay inactive until their roll-out wave.</div></div>
+    }
+</section>
+
+@code {
+    private static readonly string[] Levels = ["GLOBAL", "GEO", "COUNTRY", "STATE", "CITY", "LOCATION", "PORT", "TERMINAL"];
+    /// <summary>Catalog "Phase" = the roll-out phase that introduces the type: user-defined phases (sql\10, Rollout phases page),
+    /// or the fixed waves before 10. Saving a type with a phase adds it to that phase.</summary>
+    private string[] Waves => Ws.Rollout.Installed ? Ws.Rollout.Phases.Select(p => p.PhaseCode).ToArray() : ["P1", "P2", "P3", "P4", "P5", "P6", "P7"];
+    private static readonly string[] AccessLevels = ["NONE", "STATUS", "DETAILS", "FILES"];
+    private static readonly (string Code, string Label)[] GroupRoles =
+        [("SELF", "Employee"), ("MANAGER", "Manager"), ("STEWARD", "Steward"), ("VIEWER", "Viewer"), ("ELIG", "Eligibility"), ("PRIVACY", "Privacy")];
+    private List<DocGroup> _groups = [];
+    private List<GroupAccess> _access = [];
+
+    private sealed class VariantForm { public string Name { get; set; } = ""; public int? Validity { get; set; } public string Scope { get; set; } = ""; public string? Value { get; set; } }
+    private readonly Dictionary<int, VariantForm> _variantForms = [];
+    private VariantForm VariantState(int docTypeId)
+    {
+        if (!_variantForms.TryGetValue(docTypeId, out var f)) { f = new VariantForm(); _variantForms[docTypeId] = f; }
+        return f;
+    }
+
+    private async Task AddVariant(DocType t, VariantForm f)
+    {
+        var name = f.Name.Trim();
+        if (name.Length == 0) return;
+        if (_cats.Any(c => c.DocTypeId == t.DocTypeId && string.Equals(c.CategoryName?.Trim(), name, StringComparison.OrdinalIgnoreCase)))
+        { Toast.Show($"{t.DocName} already has a variant “{name}”", error: true); return; }
+        var nv = new DocCategory { DocTypeId = t.DocTypeId, CategoryName = name, ValidityMonths = f.Validity,
+                                   ScopeLevel = string.IsNullOrEmpty(f.Scope) ? null : f.Scope, DefaultScopeValue = f.Value };
+        if (await RunAsync(async () =>
+        {
+            var id = await Admin.AddCategoryAsync(nv, Ua.Upn);
+            await Repo.AuditAsync(Ua.Upn, "CATALOG_VARIANT_ADD", "doc_category", id.ToString(), null, $"{t.DocCode} · {name}");
+        }))
+        {
+            Toast.Show($"{t.DocName} · {name} added");
+            _variantForms.Remove(t.DocTypeId);
+            Ws.Invalidate();
+            await LoadAsync();
+        }
+    }
+
+    /// <summary>Group security profile cell (eccm.cfg_group_access); admins only. Applies within ~2 minutes (access refresh).</summary>
+    private async Task SetAccess(GroupAccess a, string? level, bool upload, bool approve)
+    {
+        var e = new GroupAccess { GroupCode = a.GroupCode, RoleCode = a.RoleCode, AccessLevel = level ?? a.AccessLevel, UploadYN = upload, ApproveYN = approve };
+        if (await RunAsync(async () =>
+        {
+            await Admin.SaveGroupAccessAsync(e, Ua.Upn);
+            await Repo.AuditAsync(Ua.Upn, "GROUP_ACCESS", "doc_group", a.GroupCode, null,
+                $"{a.RoleCode}: {a.AccessLevel}->{e.AccessLevel} upload {e.UploadYN} verify {e.ApproveYN}");
+        }))
+        {
+            Toast.Show($"{a.GroupCode} · {a.RoleCode}: {e.AccessLevel.ToLowerInvariant()}");
+            _access = await Repo.GroupAccessAsync();
+        }
+    }
+    private List<DocType> _types = [];
+    private List<DocCategory> _cats = [];
+    private List<CertBody> _links = [];
+    private List<CertBody> _allBodies = [];
+    private List<AppliesRule> _rules = [];
+    private List<(string Value, int N)> _functions = [], _titles = [];
+    private int _activeStaff;
+    private readonly Dictionary<int, RuleForm> _forms = [];
+
+    private sealed class RuleForm { public string By { get; set; } = "FUNCTION"; public string Value { get; set; } = ""; public string Requirement { get; set; } = "REQUIRED"; }
+    private RuleForm AddState(int docTypeId)
+    {
+        if (!_forms.TryGetValue(docTypeId, out var f)) { f = new RuleForm(); _forms[docTypeId] = f; }
+        return f;
+    }
+
+    private int HeadCount(AppliesRule r)
+    {
+        if (r.AppliesBy == "ALL") return _activeStaff;
+        var list = r.AppliesBy == "FUNCTION" ? _functions : _titles;
+        if (r.IsAll) return list.Sum(x => x.N);
+        return list.Where(x => string.Equals(x.Value.Trim(), r.AppliesValue.Trim(), StringComparison.OrdinalIgnoreCase)).Sum(x => x.N);
+    }
+
+    /// <summary>On / off switch of a credential type's app feature (DG shipments under DG). Admins only.</summary>
+    private async Task ToggleFeature(AppFeature f)
+    {
+        if (!Ua.IsAdmin) return;
+        var on = !f.EnabledYN;
+        if (await RunAsync(async () =>
+        {
+            await RolloutRepo.SetFeatureEnabledAsync(f.FeatureCode, on, Ua.Upn);
+            await Repo.AuditAsync(Ua.Upn, on ? "FEATURE_ON" : "FEATURE_OFF", "app_feature", f.FeatureCode, null, f.FeatureName);
+        }))
+        {
+            Toast.Show($"{f.FeatureName} switched {(on ? "on" : "off")}");
+            await ReloadAsync();   // workspace too: side rail, Home and calendar follow the switch
+        }
+    }
+
+    /// <summary>Active Y/N is owned by ECCM (the loader never overwrites it). Inactive types can't be chosen for
+    /// new credentials or uploads and drop out of role requirements; existing records stay as history.</summary>
+    private async Task ToggleType(DocType t)
+    {
+        var e = t.Clone();
+        e.ActiveYN = !t.ActiveYN;
+        if (await RunAsync(async () =>
+        {
+            await Admin.SaveDocTypeAsync(e, Ua.Upn);
+            await Repo.AuditAsync(Ua.Upn, e.ActiveYN ? "CATALOG_ACTIVATE" : "CATALOG_DEACTIVATE", "doc_type", t.DocCode, null, t.DocName);
+        }))
+        {
+            Toast.Show($"{t.DocName} is now {(e.ActiveYN ? "active" : "inactive")}");
+            await ReloadAsync();   // workspace too: the side rail lists active types
+        }
+    }
+
+    private async Task ToggleCategory(DocType t, DocCategory c)
+    {
+        var e = new DocCategory { CategoryId = c.CategoryId, DocTypeId = c.DocTypeId, CategoryName = c.CategoryName, ScopeLevel = c.ScopeLevel,
+                                  DefaultScopeValue = c.DefaultScopeValue, ValidityMonths = c.ValidityMonths, ActiveYN = !c.ActiveYN };
+        if (await RunAsync(async () =>
+        {
+            await Admin.SaveCategoryAsync(e);
+            await Repo.AuditAsync(Ua.Upn, e.ActiveYN ? "CATALOG_ACTIVATE" : "CATALOG_DEACTIVATE", "doc_category", c.CategoryId.ToString(), null, $"{t.DocName} · {c.CategoryName}");
+        }))
+        {
+            Toast.Show($"{t.DocName} · {c.CategoryName} is now {(e.ActiveYN ? "active" : "inactive")}");
+            await LoadAsync();
+        }
+    }
+
+    private async Task AddRule(DocType t, RuleForm f)
+    {
+        var value = f.By == "ALL" ? "*" : f.Value.Trim();
+        if (value.Length == 0) return;
+        var label = new AppliesRule { AppliesBy = f.By, AppliesValue = value }.Label;
+        if (await RunAsync(async () =>
+        {
+            await Admin.AddAppliesAsync(t.DocTypeId, f.By, value, f.Requirement, Ua.Upn);
+            await Repo.AuditAsync(Ua.Upn, "CATALOG_APPLIES_ADD", "doc_type", t.DocCode, null, $"{f.By} {value} {f.Requirement}");
+        }))
+        {
+            Toast.Show($"{t.DocName}: applies to {label} ({f.Requirement.ToLowerInvariant()})");
+            f.Value = "";
+            _rules = await Repo.AppliesRulesAsync();
+        }
+    }
+
+    private async Task RemoveRule(DocType t, AppliesRule r)
+    {
+        if (await RunAsync(async () =>
+        {
+            await Admin.RemoveAppliesAsync(r.AppliesId, Ua.Upn);
+            await Repo.AuditAsync(Ua.Upn, "CATALOG_APPLIES_REMOVE", "doc_type", t.DocCode, null, r.Label);
+        }))
+        {
+            Toast.Show($"{r.Label} removed from {t.DocName}");
+            _rules = await Repo.AppliesRulesAsync();
+        }
+    }
+    private DocType? _edit;
+    private DocType _new = new() { ScopeLevel = "GLOBAL", DataClass = "C2", ImageUpload = "OPTIONAL" };
+    private bool _adding;
+
+    protected override async Task LoadAsync()
+    {
+        _types = await Repo.DocTypesAsync();
+        _groups = await Repo.GroupsAsync();
+        _access = await Repo.GroupAccessAsync();
+        _cats = await Repo.CategoriesAsync();
+        _links = await Repo.CertBodiesAsync();
+        _allBodies = await Repo.AllCertBodiesAsync();
+        _rules = await Repo.AppliesRulesAsync();
+        _activeStaff = Ws.AllEmployeesUnscoped.Count(e => e.ActiveYN);
+        try { (_functions, _titles) = await Repo.RoleValuesAsync(); }
+        catch (Microsoft.Data.SqlClient.SqlException ex) when (ex.Number == 207) { _functions = []; _titles = []; }  // 05 not run yet
+    }
+
+    private async Task Link(DocType t, ChangeEventArgs e)
+    {
+        if (!int.TryParse(e.Value?.ToString(), out var bodyId)) return;
+        var name = _allBodies.FirstOrDefault(b => b.CertBodyId == bodyId)?.CertBodyName;
+        if (await RunAsync(async () =>
+        {
+            await Admin.LinkCertBodyAsync(t.DocTypeId, bodyId, Ua.Upn);
+            await Repo.AuditAsync(Ua.Upn, "CATALOG_ISSUER_ADD", "doc_type", t.DocCode, null, name);
+        }))
+        {
+            Toast.Show($"{name} can now be chosen as issuer for {t.DocName}");
+            _links = await Repo.CertBodiesAsync();
+        }
+    }
+
+    private async Task Unlink(DocType t, CertBody b)
+    {
+        if (await RunAsync(async () =>
+        {
+            await Admin.UnlinkCertBodyAsync(t.DocTypeId, b.CertBodyId, Ua.Upn);
+            await Repo.AuditAsync(Ua.Upn, "CATALOG_ISSUER_REMOVE", "doc_type", t.DocCode, null, b.CertBodyName);
+        }))
+        {
+            Toast.Show($"{b.CertBodyName} removed from {t.DocName}");
+            _links = await Repo.CertBodiesAsync();
+        }
+    }
+
+    private sealed class FlagForm { public bool On { get; set; } public string Label { get; set; } = ""; }
+    private readonly Dictionary<int, FlagForm> _flagForms = [];
+    private FlagForm FlagState(DocType t)
+    {
+        if (!_flagForms.TryGetValue(t.DocTypeId, out var f)) { f = new FlagForm { On = t.HasFlag, Label = t.EmployeeFlagLabel ?? "" }; _flagForms[t.DocTypeId] = f; }
+        return f;
+    }
+    private static bool FlagChanged(DocType t, FlagForm f) =>
+        f.On != t.HasFlag || (f.On && !string.Equals(f.Label.Trim(), t.EmployeeFlagLabel ?? "", StringComparison.Ordinal));
+
+    /// <summary>Turn the employee flag of a type on / off (or rename it). Flags already set on employees are kept in
+    /// employee_flags, so switching the flag back on restores them.</summary>
+    private async Task SaveFlag(DocType t, FlagForm f)
+    {
+        var e = t.Clone();
+        e.EmployeeFlagCode = f.On ? t.EmployeeFlagCode : null;
+        e.EmployeeFlagLabel = f.On ? (string.IsNullOrWhiteSpace(f.Label) ? t.DocName : f.Label.Trim()) : null;
+        if (f.On) e.EmployeeFlagCode = FlagCodeFor(e);
+        if (await RunAsync(async () =>
+        {
+            await Admin.SaveDocTypeAsync(e, Ua.Upn);
+            await Repo.AuditAsync(Ua.Upn, "CATALOG_FLAG", "doc_type", t.DocCode, null, e.EmployeeFlagCode is null ? "no flag" : $"{e.EmployeeFlagCode} {e.EmployeeFlagLabel}");
+        }))
+        {
+            Toast.Show(e.EmployeeFlagCode is null ? $"{t.DocName}: no employee flag · programme from Applies to + holders"
+                                                  : $"{t.DocName}: employee flag “{e.EmployeeFlagLabel}” · only flagged people are in the programme");
+            _flagForms.Remove(t.DocTypeId);
+            Ws.Invalidate();
+            await LoadAsync();
+        }
+    }
+
+    private void Edit(DocType t)
+    {
+        _edit = t.Clone();
+    }
+
+    /// <summary>Flag code: keep the existing one (DG -> DG_SHIPPER), else made from the label (e.g. "Forklift operator" -> FORKLIFT_OPERATOR).</summary>
+    private static string FlagCodeFor(DocType e)
+    {
+        if (!string.IsNullOrWhiteSpace(e.EmployeeFlagCode)) return e.EmployeeFlagCode!;
+        var src = string.IsNullOrWhiteSpace(e.EmployeeFlagLabel) ? e.DocCode : e.EmployeeFlagLabel!;
+        var code = System.Text.RegularExpressions.Regex.Replace(src.Trim().ToUpperInvariant(), "[^A-Z0-9]+", "_").Trim('_');
+        if (code.Length == 0) code = e.DocCode.ToUpperInvariant();
+        return code.Length > 30 ? code[..30] : code;
+    }
+
+    private async Task Save()
+    {
+        if (_edit is null) return;
+        var e = _edit;
+        if (string.IsNullOrWhiteSpace(e.DefaultScopeValue)) e.DefaultScopeValue = null;
+        if (string.IsNullOrWhiteSpace(e.GroupCode)) e.GroupCode = null;
+        e.AllowedScopeLevels = NormLevels(e.AllowedScopeLevels, e.ScopeLevel);
+        if (e.AllowedScopeLevels == "?") { Toast.Show($"Allowed scope levels: use {string.Join(", ", Levels)}", error: true); return; }
+        if (await RunAsync(async () =>
+        {
+            await Admin.SaveDocTypeAsync(e, Ua.Upn);
+            await Repo.AuditAsync(Ua.Upn, "CATALOG_EDIT", "doc_type", e.DocCode, null,
+                $"group {e.GroupCode}, validity {e.ValidityMonths}, lead {e.RenewalLeadDays}, image {e.ImageUpload}, class {e.DataClass}, scope {e.ScopeLevel} {e.DefaultScopeValue} also {e.AllowedScopeLevels}");
+        }))
+        {
+            Toast.Show($"{e.DocCode} saved · new credentials follow the new settings");
+            _edit = null;
+            await ReloadAsync();   // workspace too: the side rail lists active types
+        }
+    }
+
+    /// <summary>"city, state" -> "CITY,STATE,..." always starting with the type's own level; "?" = unknown level; null = only the type's level.</summary>
+    private static string? NormLevels(string? list, string own)
+    {
+        if (string.IsNullOrWhiteSpace(list)) return null;
+        var parts = list.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(x => x.ToUpperInvariant()).ToList();
+        if (parts.Any(x => !Levels.Contains(x))) return "?";
+        var all = new[] { own }.Concat(parts).Distinct().ToList();
+        return all.Count == 1 ? null : string.Join(",", all);
+    }
+
+    private async Task AddType()
+    {
+        _new.DocCode = _new.DocCode.Trim().ToUpperInvariant();
+        if (string.IsNullOrWhiteSpace(_new.GroupCode)) _new.GroupCode = null;
+        if (await RunAsync(async () =>
+        {
+            var id = await Admin.AddDocTypeAsync(_new);
+            await Repo.AuditAsync(Ua.Upn, "CATALOG_ADD", "doc_type", id.ToString(), null, $"{_new.DocCode} {_new.DocName}");
+        }))
+        {
+            Toast.Show($"{_new.DocCode} added to the catalog");
+            _new = new() { ScopeLevel = "GLOBAL", DataClass = "C2", ImageUpload = "OPTIONAL" };
+            _adding = false;
+            await ReloadAsync();   // workspace too: the side rail lists active types
+        }
+    }
+}

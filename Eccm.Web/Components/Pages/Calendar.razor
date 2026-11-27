@@ -1,0 +1,143 @@
+@page "/calendar"
+@inject ShipmentRepository Ships
+
+<PageTitle>ECCM · Renewal calendar</PageTitle>
+
+<section class="wrap">
+    <div class="head">
+        <div><h1>Renewal calendar</h1><p>@Title · @Vs.Label · expiries, verifications and DG shipments</p></div>
+        <div class="btns">
+            <div class="seg" style="grid-template-columns:repeat(2,auto);min-width:150px">
+                <button class="@(_view == "week" ? "on" : "")" @onclick='() => _view = "week"'>Week</button>
+                <button class="@(_view == "month" ? "on" : "")" @onclick='() => _view = "month"'>Month</button>
+            </div>
+            <button class="btn" @onclick="() => Move(-1)">‹ Previous</button>
+            <button class="btn" @onclick="() => _anchor = Today">@(_view == "month" ? "This month" : "This week")</button>
+            <button class="btn" @onclick="() => Move(1)">Next ›</button>
+        </div>
+    </div>
+    <div class="legend"><span><i style="background:var(--bad)"></i>EXP · expiry</span><span><i style="background:var(--info)"></i>VER · waiting for verification</span><span><i style="background:var(--tape)"></i>DGS · DG shipment</span><span>Corner flag = already expired / overdue</span>@if (_view == "month") { <span>Click a day number to open that week</span> }</div>
+    <PageStatus Loading="Loading" Error="@Error" />
+
+    @if (!Loading && Error is null)
+    {
+        var max = _view == "month" ? 3 : 8;
+        <div class="grid2 calw">
+            <div class="panel"><div class="@(_view == "month" ? "cal month" : "cal")">
+                @if (_view == "month")
+                {
+                    foreach (var dn in new[] { "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" }) { <div class="dow">@dn</div> }
+                }
+                @foreach (var day in Days())
+                {
+                    var exp = Ws.Current.Where(c => c.EmployeeActiveYN && c.ExpiresOn?.Date == day).OrderBy(c => c.DocCode).ToList();
+                    var ver = Ws.Current.Where(c => !c.ApprovedYN && !c.FromSharePoint && c.CreatedOn?.Date == day).ToList();
+                    var ships = _ships.Where(s => s.ShipDate.Date == day && Vs.Includes(s.GeoRegion, s.CountryCode, s.LocationCode)).ToList();
+                    var total = exp.Count + ver.Count + ships.Count;
+                    var css = "day" + (day.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday ? " wkend" : "") + (total == 0 ? " empty" : "")
+                              + (day == Today ? " today" : "") + (_view == "month" && day.Month != _anchor.Month ? " out" : "");
+                    var shown = 0;
+                    <div class="@css">
+                        <div class="dh"><span>@(_view == "month" ? (total > 0 ? $"{total}" : "") : day.ToString("ddd"))</span><b class="daynum" title="Open the week" @onclick="() => OpenWeek(day)">@day.Day</b></div>
+                        @foreach (var c in exp)
+                        {
+                            if (shown++ >= max) { break; }
+                            <div class="evwrap">
+                                <button class="ev EXP @(day < Today ? "late" : "")" @onclick='() => Go($"/employees/{c.EmployeeId}")'><b>@c.Name</b><span>EXP · @c.DocCode @c.CategoryName</span></button>
+                                <div class="tip" role="tooltip"><b>@c.Name</b> <span class="mono">@c.HrId</span><div>@(c.Where + (c.StateCode is null ? "" : ", " + c.StateCode) + (c.CountryCode is null ? "" : " · " + c.CountryCode))</div><div>@c.Label</div><div class="crumb">@(day < Today ? "expired" : "expires") @Fmt.Long(c.ExpiresOn) · @(c.ApprovedYN ? "verified" : "not verified")</div></div>
+                            </div>
+                        }
+                        @foreach (var c in ver)
+                        {
+                            if (shown++ >= max) { break; }
+                            <div class="evwrap">
+                                <button class="ev VER" @onclick='() => Go("/verification")'><b>@c.Name</b><span>VER · @c.DocCode @c.CategoryName</span></button>
+                                <div class="tip" role="tooltip"><b>@c.Name</b> <span class="mono">@c.HrId</span><div>@(c.Where + (c.StateCode is null ? "" : ", " + c.StateCode) + (c.CountryCode is null ? "" : " · " + c.CountryCode))</div><div>@c.Label</div><div class="crumb">entered by @Fmt.Dash(c.CreatedBy) · waiting for verification</div></div>
+                            </div>
+                        }
+                        @foreach (var s in ships)
+                        {
+                            if (shown++ >= max) { break; }
+                            <div class="evwrap">
+                                <button class="ev DGS" @onclick='() => Go($"/shipments/{s.ShipmentId}")'><b>@s.ShipmentNo</b><span>DGS · @Fmt.Dash(s.LocationName) · @Fmt.ShipState(s.State)</span></button>
+                                <div class="tip" role="tooltip"><b>@s.ShipmentNo</b> <span>@s.ModeName</span><div>@Fmt.Dash(s.LocationName)</div><div>Shipper @Fmt.Dash(s.ShipperName) · checker @Fmt.Dash(s.CheckerName)</div><div class="crumb">@Fmt.ShipState(s.State) · @Fmt.Dash(s.UnNumber) @s.ProperShippingName</div></div>
+                            </div>
+                        }
+                        @if (total > max) { <button class="linkbtn crumb" style="text-align:left" @onclick="() => OpenWeek(day)">+ @(total - max) more</button> }
+                    </div>
+                }
+            </div></div>
+            <div class="panel">
+                <div class="ph"><h2>Alert rules</h2></div>
+                <div class="pb stack">
+                    <div class="rowline"><span>Employee + coordinator</span><span class="mono">@Ws.Warn2 · 60 · @Ws.Warn1 d</span></div>
+                    <div class="rowline"><span>+ supervisor</span><span class="mono">7 d</span></div>
+                    <div class="rowline"><span>+ location manager, status drops</span><span class="mono">0 d</span></div>
+                    <div class="rowline"><span>DG shipper renewal window</span><span class="mono">@Ws.Rules.DgWindow d</span></div>
+                    <div class="rowline"><span>IFIA renewal window</span><span class="mono">@Ws.Rules.IfiaWindow d</span></div>
+                    <div class="crumb">Thresholds are eccm.cfg EXPIRY_WARN_DAYS_1 / _2 and the catalog lead times. E-mail / Teams alerts come with the nightly worker (Azure Functions).</div>
+                </div>
+            </div>
+        </div>
+
+        <div class="panel">
+            <div class="ph"><h2>Next 90 days</h2><span class="crumb">@_next.Count expiries</span></div>
+            <div class="tbl"><table>
+                <thead><tr><th>Expires</th><th>Employee</th><th>Credential</th><th class="hide-sm">Location</th><th>Flags</th></tr></thead>
+                <tbody>
+                    @foreach (var c in _next)
+                    {
+                        var e = Ws.Employees.FirstOrDefault(x => x.EmployeeId == c.EmployeeId);
+                        <tr class="click" tabindex="0" @onclick='() => Go($"/employees/{c.EmployeeId}")'>
+                            <td class="num">@Fmt.D(c.ExpiresOn) <Due Days="c.DaysLeft(Today)" /></td>
+                            <td><b>@c.Name</b><div class="crumb mono">@c.HrId</div></td>
+                            <td>@c.Label</td>
+                            <td class="hide-sm">@c.Where</td>
+                            <td>@if (e is not null) { foreach (var prog in Ws.ProgrammesOf(e)) { <span class="chip neutral" style="margin-right:4px">@prog</span> } }</td>
+                        </tr>
+                    }
+                    @if (_next.Count == 0) { <tr><td colspan="5" class="empty">Nothing expires in the next 90 days.</td></tr> }
+                </tbody>
+            </table></div>
+        </div>
+    }
+</section>
+
+@code {
+    private DateTime _anchor;
+    private string _view = "week";
+    private List<ShipmentRow> _ships = [];
+    private List<CredRow> _next = [];
+
+    private static DateTime Monday(DateTime d) => d.Date.AddDays(-(((int)d.DayOfWeek + 6) % 7));
+
+    private string Title => _view == "month"
+        ? _anchor.ToString("MMMM yyyy", System.Globalization.CultureInfo.GetCultureInfo("en-US"))
+        : $"Week of {Fmt.Long(Monday(_anchor))}";
+
+    /// <summary>Week: Monday-Sunday of the anchor. Month: whole weeks (Mon-Sun) covering the anchor's month.</summary>
+    private IEnumerable<DateTime> Days()
+    {
+        if (_view == "week") return Enumerable.Range(0, 7).Select(i => Monday(_anchor).AddDays(i));
+        var first = new DateTime(_anchor.Year, _anchor.Month, 1);
+        var start = Monday(first);
+        var end = Monday(first.AddMonths(1).AddDays(-1)).AddDays(6);
+        return Enumerable.Range(0, (int)(end - start).TotalDays + 1).Select(i => start.AddDays(i));
+    }
+
+    private void Move(int step) => _anchor = _view == "month" ? _anchor.AddMonths(step) : _anchor.AddDays(7 * step);
+
+    private void OpenWeek(DateTime day) { _anchor = day; _view = "week"; }
+
+    protected override async Task LoadAsync()
+    {
+        _anchor = Today;
+        _ships = Ws.ShipmentsEnabled ? await Ships.ListAsync(Ua) : [];   // separate phase (cfg SHIPMENTS_ENABLED_YN)
+        Compute();
+    }
+
+    protected override Task OnScopeChangedAsync() { Compute(); return Task.CompletedTask; }
+
+    private void Compute() =>
+        _next = Ws.Current.Where(c => c.EmployeeActiveYN && c.DaysLeft(Today) is >= 0 and <= 90).OrderBy(c => c.ExpiresOn).ToList();
+}

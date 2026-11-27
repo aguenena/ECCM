@@ -1,0 +1,143 @@
+@page "/site-requirements"
+@inject AdminRepository Admin
+
+<PageTitle>ECCM · Site requirements</PageTitle>
+
+<section class="wrap">
+    <div class="head">
+        <div><h1>Site requirements</h1><p>Phase 2 · which credentials each terminal, office and activity requires · pilot: New York Harbor, New Jersey and Singapore</p></div>
+        @if (Ua.IsAdmin)
+        {
+            <div class="btns"><button class="btn primary" @onclick="() => _adding = !_adding">@(_adding ? "Close" : "Add requirement")</button></div>
+        }
+    </div>
+    <div class="legend"><span><span class="dot"></span> Mandatory</span><span><span class="dot pref"></span> Preferred</span><span><span class="dot off"></span> Not required</span></div>
+    <PageStatus Loading="Loading" Error="@Error" />
+
+    @if (!Loading && Error is null)
+    {
+        if (_adding)
+        {
+            <div class="panel"><div class="ph"><h2>New requirement</h2></div>
+                <div class="inline-form">
+                    <div class="field"><label class="label">Site level</label>
+                        <select @bind="_new.SiteLevel"><option value="TERMINAL">Terminal</option><option value="LOCATION">AmSpec office</option><option value="ACTIVITY">Activity</option></select></div>
+                    <div class="field" style="min-width:260px"><label class="label">Site</label>
+                        @if (_new.SiteLevel == "TERMINAL")
+                        {
+                            <select @bind="_new.SiteValue"><option value="">—</option>@foreach (var t in _terminals) { <option value="@t.TerminalId">@t.TerminalName · @t.StateCode @t.CountryCode</option> }</select>
+                        }
+                        else if (_new.SiteLevel == "LOCATION")
+                        {
+                            <select @bind="_new.SiteValue"><option value="">—</option>@foreach (var l in _locations) { <option value="@l.LocationCode">@l.LocationName (@l.LocationCode)</option> }</select>
+                        }
+                        else
+                        {
+                            <input @bind="_new.SiteValue" placeholder="e.g. DG_AIR, H2S_WORK">
+                        }
+                    </div>
+                    <div class="field"><label class="label">Credential type</label>
+                        <select @bind="_new.DocTypeId">@foreach (var d in _types) { <option value="@d.DocTypeId">@d.DocName</option> }</select></div>
+                    <div class="field"><label class="label">Variant</label>
+                        <select @bind="_newCat"><option value="0">Any</option>@foreach (var c in _cats.Where(c => c.DocTypeId == _new.DocTypeId && c.CategoryName is not null)) { <option value="@c.CategoryId">@c.CategoryName</option> }</select></div>
+                    <div class="field"><label class="label">Requirement</label>
+                        <select @bind="_new.Requirement"><option value="MANDATORY">Mandatory</option><option value="PREFERRED">Preferred</option></select></div>
+                    <div class="field" style="min-width:200px"><label class="label">Notes</label><input @bind="_new.Notes"></div>
+                    <button class="btn primary" disabled="@(string.IsNullOrWhiteSpace(_new.SiteValue))" @onclick="Add">Save</button>
+                </div>
+            </div>
+        }
+
+        if (_reqs.Count == 0)
+        {
+            <div class="note"><div><b>Unknown requirement</b> No site has requirement rows yet. A site with no rows shows a warning in the eligibility check, never "Eligible", until the business owner fills it in.</div></div>
+        }
+        else
+        {
+            var sites = _reqs.GroupBy(r => (r.SiteLevel, r.SiteValue)).Select(g => (g.Key.SiteLevel, g.Key.SiteValue, Label: SiteLabel(g.First()))).ToList();
+            var creds = _reqs.GroupBy(r => (r.DocTypeId, r.CategoryId)).Select(g => (g.Key.DocTypeId, g.Key.CategoryId, Label: g.First().CategoryName is null ? g.First().DocName : $"{g.First().DocName} · {g.First().CategoryName}")).OrderBy(x => x.Label).ToList();
+            <div class="panel"><div class="tbl"><table class="matrix">
+                <thead><tr><th>Credential</th>@foreach (var s in sites) { <th>@s.Label</th> }</tr></thead>
+                <tbody>
+                    @foreach (var c in creds)
+                    {
+                        <tr><td>@c.Label</td>
+                            @foreach (var s in sites)
+                            {
+                                var r = _reqs.FirstOrDefault(x => x.SiteLevel == s.SiteLevel && x.SiteValue == s.SiteValue && x.DocTypeId == c.DocTypeId && x.CategoryId == c.CategoryId);
+                                <td class="c"><span class="dot @(r is null ? "off" : r.Requirement == "PREFERRED" ? "pref" : "")" title="@(r is null ? "Not required" : r.Requirement == "PREFERRED" ? "Preferred" : "Mandatory")"></span></td>
+                            }
+                        </tr>
+                    }
+                </tbody>
+            </table></div></div>
+
+            <div class="panel"><div class="ph"><h2>Requirement rows</h2><span class="crumb">eccm.cfg_site_requirements</span></div><div class="tbl"><table>
+                <thead><tr><th>Site</th><th>Credential</th><th>Requirement</th><th>Notes</th><th></th></tr></thead>
+                <tbody>
+                    @foreach (var r in _reqs)
+                    {
+                        <tr><td>@SiteLabel(r)<div class="crumb mono">@r.SiteLevel:@r.SiteValue</div></td><td>@r.DocName @(r.CategoryName is null ? "" : "· " + r.CategoryName)</td>
+                            <td><span class="chip @(r.Requirement == "MANDATORY" ? "info" : "neutral")">@r.Requirement.ToLowerInvariant()</span></td><td class="wrapt">@r.Notes</td>
+                            <td>@if (Ua.IsAdmin) { <button class="btn sm ghost" @onclick="() => Remove(r)">Remove</button> }</td></tr>
+                    }
+                </tbody>
+            </table></div></div>
+        }
+    }
+</section>
+
+@code {
+    private List<SiteRequirement> _reqs = [];
+    private List<TerminalRow> _terminals = [];
+    private List<LocationRow> _locations = [];
+    private List<DocType> _types = [];
+    private List<DocCategory> _cats = [];
+    private SiteRequirement _new = new();
+    private int _newCat;
+    private bool _adding;
+
+    protected override async Task LoadAsync()
+    {
+        _reqs = await Admin.SiteRequirementsAsync();
+        _terminals = await Repo.TerminalsAsync();
+        _locations = await Repo.LocationsAsync();
+        _types = (await Repo.DocTypesAsync()).Where(t => t.ActiveYN).ToList();
+        _cats = await Repo.CategoriesAsync();
+        if (_new.DocTypeId == 0) _new.DocTypeId = _types.FirstOrDefault()?.DocTypeId ?? 0;
+    }
+
+    private string SiteLabel(SiteRequirement r) => r.SiteLevel switch
+    {
+        "TERMINAL" => _terminals.FirstOrDefault(t => t.TerminalId.ToString() == r.SiteValue)?.TerminalName ?? r.SiteLabel ?? $"Terminal {r.SiteValue}",
+        "LOCATION" => _locations.FirstOrDefault(l => l.LocationCode == r.SiteValue)?.LocationName ?? r.SiteLabel ?? r.SiteValue,
+        _ => r.SiteLabel ?? r.SiteValue
+    };
+
+    private async Task Add()
+    {
+        _new.CategoryId = _newCat == 0 ? null : _newCat;
+        _new.SiteLabel ??= SiteLabel(_new);
+        if (await RunAsync(async () =>
+        {
+            await Admin.SaveSiteRequirementAsync(_new, Ua.Upn);
+            await Repo.AuditAsync(Ua.Upn, "SITE_REQ_ADD", "site_requirement", $"{_new.SiteLevel}:{_new.SiteValue}", null, $"{_new.DocTypeId}/{_new.CategoryId} {_new.Requirement}");
+        }))
+        {
+            Toast.Show("Requirement saved · eligibility recalculates for this site");
+            _new = new SiteRequirement { SiteLevel = _new.SiteLevel, DocTypeId = _new.DocTypeId };
+            _newCat = 0;
+            _reqs = await Admin.SiteRequirementsAsync();
+        }
+    }
+
+    private async Task Remove(SiteRequirement r)
+    {
+        r.ActiveYN = false;
+        if (await RunAsync(() => Admin.SaveSiteRequirementAsync(r, Ua.Upn)))
+        {
+            await Repo.AuditAsync(Ua.Upn, "SITE_REQ_REMOVE", "site_requirement", r.RequirementId.ToString());
+            _reqs = await Admin.SiteRequirementsAsync();
+        }
+    }
+}

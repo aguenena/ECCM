@@ -1,0 +1,423 @@
+@page "/shipments/new"
+@page "/shipments/{Id:int}"
+@inject ShipmentRepository Ships
+@inject BlobStore Blobs
+
+<PageTitle>ECCM · @(_s.ShipmentNo.Length > 0 ? _s.ShipmentNo : "New DG shipment")</PageTitle>
+
+<section class="wrap">
+    <div class="head">
+        <div>
+            <div class="crumb"><a href="/shipments">Shipments</a> / @(IsNew ? "New" : _s.ShipmentNo)</div>
+            <h1>Dangerous goods shipping checklist <span class="mono" style="font-size:1.1rem;color:var(--muted)">@_s.ShipmentNo</span></h1>
+            <p>Form F 101 Rev 2 · IATA DGR references · any "No" rejects the package</p>
+        </div>
+        <div class="btns">
+            @if (!IsNew)
+            {
+                <button class="btn" @onclick='() => Go($"/shipments/{_s.ShipmentId}/print")'>Preview PDF</button>
+            }
+            @if (CanEdit && !_s.IsLocked)
+            {
+                <button class="btn" disabled="@_busy" @onclick="SaveDetails">@(IsNew ? "Create shipment" : "Save details")</button>
+                if (!IsNew)
+                {
+                    <button class="btn primary" disabled="@(_busy || NextBlock is not null)" title="@NextBlock" @onclick="Advance">@NextLabel</button>
+                }
+            }
+        </div>
+    </div>
+    <div class="steps">
+        @foreach (var (n, label) in new[] { (1, "Shipment details"), (2, "Shipper checks"), (3, "Checker review"), (4, "Evidence"), (5, "Manager attestation") })
+        {
+            <div class="step @StepCss(n)"><span class="n">@n</span>@label</div>
+        }
+    </div>
+    <PageStatus Loading="Loading" Error="@Error" />
+    @if (!Loading && !Ws.ShipmentsEnabled)
+    {
+        <div class="note warn"><div><b>DG shipments are switched off</b> The shipment module (F 101 checklist) is a feature of DG credentials and is switched off@(Ws.Rollout.Feature(Rollout.DgShipments)?.EnabledYN == true ? " here (DG is not rolled out in the selected scope)" : "") · <a class="linkbtn" href="/catalog">Credential catalog</a> → DG → Feature.</div></div>
+    }
+
+    @if (!Loading && Ws.ShipmentsEnabled)
+    {
+        if (!CanEdit)
+        {
+            <div class="note"><div><b>Read only</b> DG shipments at this location are outside your edit scope.</div></div>
+        }
+        <div class="panel">
+            <div class="ph"><h2>Shipment</h2><span class="chip @Fmt.ShipChip(_s.State)">@Fmt.ShipState(_s.State)</span>@if (!string.IsNullOrEmpty(_s.StateReason)) { <span class="reason bad" style="margin-left:8px">@_s.StateReason</span> }</div>
+            <div class="pb form">
+                <div class="field"><label class="label">Location <span class="req">*</span></label>
+                    <select @bind="_s.LocationCode" disabled="@ReadOnlyDetails">
+                        <option value="">—</option>
+                        @foreach (var l in _locations) { <option value="@l.LocationCode">@l.LocationName</option> }
+                    </select></div>
+                <div class="field"><label class="label">Date <span class="req">*</span></label><input type="date" @bind="_s.ShipDate" disabled="@ReadOnlyDetails"></div>
+                <div class="field"><label class="label">Mode <span class="req">*</span></label>
+                    <select @bind="_s.CategoryId" disabled="@ReadOnlyDetails">
+                        @foreach (var c in _modes) { <option value="@c.CategoryId">@c.CategoryName</option> }
+                    </select></div>
+                <div class="field"><label class="label">File number</label><input @bind="_s.FileNumber" disabled="@ReadOnlyDetails"></div>
+                <div class="field"><label class="label">UN / ID number <span class="req">*</span></label><input @bind="_s.UnNumber" class="mono" placeholder="UN1268" disabled="@ReadOnlyDetails"></div>
+                <div class="field span2"><label class="label">Proper shipping name <span class="req">*</span></label><input @bind="_s.ProperShippingName" disabled="@ReadOnlyDetails"></div>
+                <div class="field"><label class="label">Carrier</label><input @bind="_s.Carrier" placeholder="FedEx" disabled="@(_s.IsLocked || !CanEdit)"></div>
+                <div class="field"><label class="label">Tracking #</label><input @bind="_s.TrackingNo" class="mono" disabled="@(_s.IsLocked || !CanEdit)"></div>
+                <div class="field span2"><label class="label">Destination</label><input @bind="_s.Destination" disabled="@ReadOnlyDetails"></div>
+                <div class="field span2"><label class="label">Client(s)</label><input @bind="_s.Clients" disabled="@ReadOnlyDetails"></div>
+                <div class="field span2"><label class="label">Shipper <span class="req">*</span></label>
+                    <select @bind="_s.ShipperEmployeeId" disabled="@ReadOnlyDetails">
+                        <option value="">—</option>
+                        @foreach (var h in _shippers) { <option value="@h.Emp.EmployeeId">@h.Emp.Name · @h.Emp.Where</option> }
+                    </select></div>
+                <div class="field span2"><label class="label">Checker (second certified person) <span class="req">*</span></label>
+                    <select @bind="_s.CheckerEmployeeId" disabled="@(_s.IsLocked || !CanEdit || _s.State is "AWAITING_ATTESTATION")">
+                        <option value="">—</option>
+                        @foreach (var h in _shippers.Where(h => h.Emp.EmployeeId != _s.ShipperEmployeeId)) { <option value="@h.Emp.EmployeeId">@h.Emp.Name · @h.Emp.Where</option> }
+                    </select></div>
+            </div>
+        </div>
+
+        if (!IsNew)
+        {
+            var sh = CertOn(_s.ShipperEmployeeId);
+            var ck = CertOn(_s.CheckerEmployeeId);
+            <div class="grid2">
+                <div class="panel">
+                    <div class="ph"><h2>Checklist</h2><span class="crumb"><span class="mono">@Count("Y")</span> yes · <span class="mono" style="color:var(--bad)">@Count("N")</span> no · <span class="mono">@(_items.Count * 2 - Count("Y") - Count("N"))</span> to answer</span></div>
+                    <div class="tbl"><table>
+                        <thead><tr><th class="r">#</th><th>Item</th><th class="hide-sm">Ref.</th><th>Shipper</th><th>Checker</th></tr></thead>
+                        <tbody>
+                            @foreach (var g in _items.GroupBy(i => (i.GroupSort, i.GroupName)).OrderBy(g => g.Key.GroupSort))
+                            {
+                                <tr class="grp-row"><td colspan="5">@g.Key.GroupName</td></tr>
+                                foreach (var i in g)
+                                {
+                                    var a = Ans(i.ItemId);
+                                    <tr>
+                                        <td class="num r">@i.ItemId</td>
+                                        <td class="wrapt">@i.ItemText</td>
+                                        <td class="ref hide-sm">@Fmt.Dash(i.DgrRef)</td>
+                                        <td>
+                                            @if (_s.State == "DRAFT" && CanEdit)
+                                            {
+                                                <span class="yn"><button class="@(a.ShipperAnswer == "Y" ? "y" : "")" @onclick='() => SetAns(i.ItemId, "shipper", "Y")'>Yes</button><button class="@(a.ShipperAnswer == "N" ? "n" : "")" @onclick='() => SetAns(i.ItemId, "shipper", "N")'>No</button></span>
+                                            }
+                                            else
+                                            {
+                                                <span class="chip @(a.ShipperAnswer == "Y" ? "ok" : a.ShipperAnswer == "N" ? "bad" : "neutral")">@(a.ShipperAnswer == "Y" ? "Yes" : a.ShipperAnswer == "N" ? "No" : "—")</span>
+                                            }
+                                        </td>
+                                        <td>
+                                            @if (_s.State == "AWAITING_CHECK" && CanEdit)
+                                            {
+                                                <span class="yn"><button class="@(a.CheckerAnswer == "Y" ? "y" : "")" @onclick='() => SetAns(i.ItemId, "checker", "Y")'>Yes</button><button class="@(a.CheckerAnswer == "N" ? "n" : "")" @onclick='() => SetAns(i.ItemId, "checker", "N")'>No</button></span>
+                                            }
+                                            else
+                                            {
+                                                <span class="chip @(a.CheckerAnswer == "Y" ? "ok" : a.CheckerAnswer == "N" ? "bad" : "neutral")">@(a.CheckerAnswer == "Y" ? "Yes" : a.CheckerAnswer == "N" ? "No" : "—")</span>
+                                            }
+                                        </td>
+                                    </tr>
+                                }
+                            }
+                        </tbody>
+                    </table></div>
+                </div>
+                <div class="stack">
+                    <div class="panel"><div class="ph"><h2>People</h2></div><div class="pb stack">
+                        <div class="rowline"><div><b>Shipper</b> · @Fmt.Dash(_s.ShipperName)<div class="crumb">@sh.Text</div></div><span class="chip @(sh.Ok ? "ok" : "bad")">@(sh.Ok ? "Valid on ship date" : "Not valid")</span></div>
+                        <div class="rowline"><div><b>Checker</b> · @Fmt.Dash(_s.CheckerName)<div class="crumb">@ck.Text</div></div><span class="chip @(ck.Ok ? "ok" : "bad")">@(ck.Ok ? "Valid on ship date" : "Not valid")</span></div>
+                        <div class="rowline"><div><b>Manager</b> · @(_s.AttestedBy ?? "location manager")<div class="crumb">@("Attests documents and photos" + (_s.AttestedOn is null ? "" : " · " + Fmt.Dt(_s.AttestedOn)))</div></div><span class="chip @(_s.State == "SHIPPED" ? "ok" : "neutral")">@(_s.State == "SHIPPED" ? "Attested" : "Pending")</span></div>
+                        @if (sh.Days is > 0 and <= 60)
+                        {
+                            <div class="note"><div><b>Renewal due</b> The shipper's certificate expires in @sh.Days days.</div></div>
+                        }
+                    </div></div>
+                    <div class="panel"><div class="ph"><h2>Evidence</h2><span class="crumb mono">@(_evTypes.Count(t => _evidence.Any(e => e.EvidenceTypeId == t.EvidenceTypeId))) of @_evTypes.Count</span></div>
+                        <div class="tbl"><table><tbody>
+                            @foreach (var t in _evTypes)
+                            {
+                                var files = _evidence.Where(e => e.EvidenceTypeId == t.EvidenceTypeId).ToList();
+                                <tr>
+                                    <td class="wrapt"><span>@t.EvidenceName</span>@if (!t.RequiredYN) { <span class="crumb"> · if applicable</span> }
+                                        @foreach (var f in files) { <div class="crumb"><a href="/evidence/@f.EvidenceId" target="_blank">@f.SourceFileName</a> · <span>@Fmt.Size(f.SizeBytes)</span>@if (!_s.IsLocked && CanEdit) { <button class="linkbtn" style="margin-left:6px" @onclick="() => RemoveEvidence(f)">remove</button> }</div> }
+                                    </td>
+                                    <td class="r" style="min-width:150px">
+                                        @if (files.Count > 0) { <span class="chip ok">Uploaded</span> } else { <span class="chip neutral">Pending</span> }
+                                        @if (!_s.IsLocked && CanEdit)
+                                        {
+                                            <div><InputFile OnChange="(InputFileChangeEventArgs e) => Upload(t, e)" accept="image/*,application/pdf" multiple style="font-size:.72rem;max-width:150px" /></div>
+                                        }
+                                    </td>
+                                </tr>
+                            }
+                        </tbody></table></div>
+                        <div class="pb"><div class="upl"><b>Photos from the phone</b> · open this shipment on the mobile app and attach photos per line · JPG, PNG, PDF up to @(Ws.UploadMaxBytes / 1048576) MB</div></div>
+                    </div>
+                    @if (CanEdit && _s.IsOpen)
+                    {
+                        <button class="btn danger" @onclick="Cancel">Cancel shipment</button>
+                    }
+                </div>
+            </div>
+        }
+    }
+</section>
+
+@code {
+    [Parameter] public int? Id { get; set; }
+
+    private ShipmentRow _s = new() { ShipDate = DateTime.Today, CategoryId = 1 };
+    private List<ChecklistItem> _items = [];
+    private Dictionary<int, ShipmentAnswer> _ans = [];
+    private List<EvidenceType> _evTypes = [];
+    private List<EvidenceRow> _evidence = [];
+    private List<LocationRow> _locations = [];
+    private List<DocCategory> _modes = [];
+    private List<Workspace.Holder> _shippers = [];
+    private bool _busy;
+
+    private bool IsNew => _s.ShipmentId == 0;
+    private bool CanEdit => Ua.CanEditPlace(Loc?.GeoRegion, Loc?.CountryCode, Loc?.RegionCode, _s.LocationCode, Loc?.RollupMainCode, 2) || (IsNew && Ua.CanEditAnything);
+    private LocationRow? Loc => _locations.FirstOrDefault(l => l.LocationCode == _s.LocationCode);
+    private bool ReadOnlyDetails => !CanEdit || !(IsNew || _s.State is "DRAFT" or "BLOCKED");
+
+    protected override async Task LoadAsync()
+    {
+        _locations = await Repo.LocationsAsync();
+        _modes = (await Repo.CategoriesAsync()).Where(c => c.DocTypeId == 2).ToList();
+        _shippers = Ws.Programme("DG").Concat(Ws.Employees.Where(e => e.ActiveYN && !Ws.InProgramme("DG", e) && Ws.CurrentOf(e.EmployeeId).Any(c => c.DocCode == "DG"))
+                                                  .Select(e => new Workspace.Holder(e, Ws.Rules.Programme("DG", Ws.CurrentOf(e.EmployeeId)))))
+                       .OrderBy(h => h.Emp.Name).ToList();
+        _items = await Ships.ChecklistItemsAsync();
+        _evTypes = await Ships.EvidenceTypesAsync();
+        if (Id is int id)
+        {
+            var s = await Ships.GetAsync(Ua, id) ?? throw new InvalidOperationException("Shipment not found or outside your scope.");
+            _s = s;
+            _ans = (await Ships.AnswersAsync(id)).ToDictionary(a => a.ItemId);
+            _evidence = await Ships.EvidenceAsync(id);
+        }
+        else
+        {
+            _s = new ShipmentRow { ShipDate = Today, CategoryId = _modes.FirstOrDefault()?.CategoryId ?? 1 };
+            // default location = the user's own office, if they are an employee
+            var me = Ws.AllEmployeesUnscoped.FirstOrDefault(e => string.Equals(e.WorkEmail, Ua.Upn, StringComparison.OrdinalIgnoreCase));
+            _s.LocationCode = me?.LocationCode;
+            if (me is not null && _shippers.Any(h => h.Emp.EmployeeId == me.EmployeeId)) _s.ShipperEmployeeId = me.EmployeeId;
+        }
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!Loading && (Id ?? 0) != _s.ShipmentId) await RunAsync(LoadAsync);
+    }
+
+    private ShipmentAnswer Ans(int itemId) => _ans.TryGetValue(itemId, out var a) ? a : new ShipmentAnswer { ItemId = itemId };
+    private int Count(string v) => _ans.Values.Count(a => a.ShipperAnswer == v) + _ans.Values.Count(a => a.CheckerAnswer == v);
+
+    private string StepCss(int n)
+    {
+        var cur = _s.State switch { "DRAFT" => IsNew ? 1 : 2, "BLOCKED" => 2, "AWAITING_CHECK" => 3, "AWAITING_ATTESTATION" => 5, "SHIPPED" => 6, "REJECTED" => 3, _ => 1 };
+        if (n == 4 && cur >= 3) return _evTypes.Where(t => t.RequiredYN).All(t => _evidence.Any(e => e.EvidenceTypeId == t.EvidenceTypeId)) ? "done" : "cur";
+        return n < cur ? "done" : n == cur ? "cur" : "";
+    }
+
+    private record Cert(bool Ok, string Text, int? Days);
+
+    /// <summary>Is this person certified for the shipment's mode on the ship date (verified, not expired)?</summary>
+    private Cert CertOn(int? employeeId)
+    {
+        if (employeeId is null) return new(false, "not chosen", null);
+        var mode = _modes.FirstOrDefault(m => m.CategoryId == _s.CategoryId)?.CategoryName ?? "the mode";
+        var c = Ws.CurrentOf(employeeId.Value).Where(x => x.DocCode == "DG" && x.CategoryId == _s.CategoryId)
+                  .OrderByDescending(x => x.ApprovedYN).ThenByDescending(x => x.ExpiresOn).FirstOrDefault();
+        if (c is null) return new(false, $"No DG certificate for {mode}", null);
+        var days = c.ExpiresOn is null ? (int?)null : (int)(c.ExpiresOn.Value.Date - _s.ShipDate.Date).TotalDays;
+        var text = $"{c.CategoryName} · {Fmt.Dash(c.CertBodyName)} · expires {Fmt.Long(c.ExpiresOn)}";
+        if (!c.ApprovedYN) return new(false, text + " · not verified", days);
+        if (days < 0) return new(false, text + " · expired on the ship date", days);
+        return new(true, text + (days is null ? "" : $" ({days} d after shipping)"), days);
+    }
+
+    private string NextLabel => _s.State switch
+    {
+        "DRAFT" => "Send to checker",
+        "BLOCKED" => "Re-check people",
+        "AWAITING_CHECK" => "Checker review complete",
+        "AWAITING_ATTESTATION" => "Attest & release to carrier",
+        _ => "—"
+    };
+
+    private string? NextBlock
+    {
+        get
+        {
+            var missingDetail = string.IsNullOrWhiteSpace(_s.LocationCode) || string.IsNullOrWhiteSpace(_s.UnNumber) || string.IsNullOrWhiteSpace(_s.ProperShippingName);
+            switch (_s.State)
+            {
+                case "DRAFT":
+                    if (missingDetail) return "Location, UN number and proper shipping name are required";
+                    if (_s.ShipperEmployeeId is null || _s.CheckerEmployeeId is null) return "Choose the shipper and the checker";
+                    if (_s.ShipperEmployeeId == _s.CheckerEmployeeId) return "Shipper and checker must be two people";
+                    if (_items.Any(i => Ans(i.ItemId).ShipperAnswer is null)) return "The shipper answers every item first";
+                    return null;
+                case "BLOCKED":
+                    return null;
+                case "AWAITING_CHECK":
+                    if (_items.Any(i => Ans(i.ItemId).CheckerAnswer is null)) return "The checker answers every item first";
+                    return null;
+                case "AWAITING_ATTESTATION":
+                    if (_evTypes.Where(t => t.RequiredYN).Any(t => !_evidence.Any(e => e.EvidenceTypeId == t.EvidenceTypeId))) return "Upload the required evidence first";
+                    if (string.IsNullOrWhiteSpace(_s.TrackingNo)) return "Enter the carrier tracking number";
+                    if (IsShipperOrChecker()) return "The shipper or checker can't attest their own shipment";
+                    return null;
+                default:
+                    return "Locked";
+            }
+        }
+    }
+
+    private bool IsShipperOrChecker()
+    {
+        var mine = Ws.AllEmployeesUnscoped.Where(e => string.Equals(e.WorkEmail, Ua.Upn, StringComparison.OrdinalIgnoreCase)).Select(e => e.EmployeeId).ToHashSet();
+        return (_s.ShipperEmployeeId is int a && mine.Contains(a)) || (_s.CheckerEmployeeId is int b && mine.Contains(b));
+    }
+
+    private async Task SaveDetails()
+    {
+        if (string.IsNullOrWhiteSpace(_s.LocationCode)) { Toast.Show("Choose the location first", true); return; }
+        // roll-out (sql\10): new shipments only where feature DG_SHIPMENTS is live for DG
+        if (IsNew && !Ws.ShipmentsAllowedAt(_s.LocationCode)) { Toast.Show("DG shipments are switched off for this location (DG feature switch, or DG not rolled out here)", true); return; }
+        _busy = true;
+        var wasNew = IsNew;
+        int newId = 0;
+        string no = "";
+        var ok = await RunAsync(async () =>
+        {
+            if (wasNew)
+            {
+                (newId, no) = await Ships.CreateAsync(_s, Ua.Upn);
+                await Repo.AuditAsync(Ua.Upn, "SHIP_CREATE", "dg_shipment", no, _s.ShipperEmployeeId);
+            }
+            else
+            {
+                await Ships.UpdateDetailsAsync(_s, Ua.Upn);
+                await Repo.AuditAsync(Ua.Upn, "SHIP_EDIT", "dg_shipment", _s.ShipmentNo, _s.ShipperEmployeeId);
+            }
+        });
+        _busy = false;
+        if (!ok) return;
+        if (wasNew) { Toast.Show($"{no} created · the shipper answers the checklist next"); Go($"/shipments/{newId}"); }
+        else { Toast.Show($"{_s.ShipmentNo} saved"); await RunAsync(LoadAsync); }
+    }
+
+    private async Task SetAns(int itemId, string role, string value)
+    {
+        var a = Ans(itemId);
+        var current = role == "checker" ? a.CheckerAnswer : a.ShipperAnswer;
+        var v = current == value ? null : value;
+        if (await RunAsync(() => Ships.SetAnswerAsync(_s.ShipmentId, itemId, role, v, Ua.Upn)))
+        {
+            if (role == "checker") a.CheckerAnswer = v; else a.ShipperAnswer = v;
+            _ans[itemId] = a;
+            if (v == "N") Toast.Show($"Item {itemId} marked No · the package will be rejected and returned to the shipper");
+        }
+    }
+
+    private async Task Advance()
+    {
+        if (NextBlock is not null) return;
+        _busy = true;
+        string state = _s.State, reason = "";
+        var sh = CertOn(_s.ShipperEmployeeId);
+        var ck = CertOn(_s.CheckerEmployeeId);
+        string firstNo(Func<ShipmentAnswer, string?> pick) =>
+            _items.Where(i => pick(Ans(i.ItemId)) == "N").Select(i => $"Item {i.ItemId}: {i.ItemText}").FirstOrDefault() ?? "";
+
+        switch (_s.State)
+        {
+            case "DRAFT":
+            case "BLOCKED":
+                if (!sh.Ok) { state = "BLOCKED"; reason = $"Shipper: {sh.Text}"; }
+                else if (!ck.Ok) { state = "BLOCKED"; reason = $"Checker: {ck.Text}"; }
+                else if (_s.State == "BLOCKED") { state = "DRAFT"; }
+                else if (firstNo(a => a.ShipperAnswer) is { Length: > 0 } n1) { state = "REJECTED"; reason = n1; }
+                else state = "AWAITING_CHECK";
+                break;
+            case "AWAITING_CHECK":
+                if (!ck.Ok) { state = "BLOCKED"; reason = $"Checker: {ck.Text}"; }
+                else if (firstNo(a => a.CheckerAnswer) is { Length: > 0 } n2) { state = "REJECTED"; reason = n2; }
+                else state = "AWAITING_ATTESTATION";
+                break;
+            case "AWAITING_ATTESTATION":
+                state = "SHIPPED";
+                break;
+        }
+        var ok = await RunAsync(async () =>
+        {
+            if (_s.State == "AWAITING_ATTESTATION") await Ships.UpdateDetailsAsync(_s, Ua.Upn);   // tracking / carrier
+            await Ships.SetStateAsync(_s.ShipmentId, state, reason.Length == 0 ? null : reason, Ua.Upn);
+            await Repo.AuditAsync(Ua.Upn, "SHIP_" + state, "dg_shipment", _s.ShipmentNo, _s.ShipperEmployeeId, reason);
+        });
+        _busy = false;
+        if (!ok) return;
+        Toast.Show(state switch
+        {
+            "AWAITING_CHECK" => $"{_s.ShipmentNo} sent to the checker",
+            "AWAITING_ATTESTATION" => $"{_s.ShipmentNo} sent to the location manager for attestation",
+            "SHIPPED" => $"{_s.ShipmentNo} attested · record locked · hand over to the carrier",
+            "REJECTED" => $"{_s.ShipmentNo} rejected · {reason}",
+            "BLOCKED" => $"{_s.ShipmentNo} blocked · {reason}",
+            _ => $"{_s.ShipmentNo} back to draft"
+        }, state is "REJECTED" or "BLOCKED");
+        await RunAsync(LoadAsync);
+    }
+
+    private async Task Cancel()
+    {
+        if (await RunAsync(async () =>
+        {
+            await Ships.SetStateAsync(_s.ShipmentId, "CANCELLED", "Cancelled by " + Ua.Name, Ua.Upn);
+            await Repo.AuditAsync(Ua.Upn, "SHIP_CANCELLED", "dg_shipment", _s.ShipmentNo, _s.ShipperEmployeeId);
+        }))
+        {
+            Toast.Show($"{_s.ShipmentNo} cancelled");
+            await RunAsync(LoadAsync);
+        }
+    }
+
+    private async Task Upload(EvidenceType t, InputFileChangeEventArgs e)
+    {
+        _busy = true;
+        foreach (var f in e.GetMultipleFiles(10))
+        {
+            if (f.Size > Ws.UploadMaxBytes) { Toast.Show($"{f.Name} is larger than {Ws.UploadMaxBytes / 1048576} MB", true); continue; }
+            var ok = await RunAsync(async () =>
+            {
+                var pattern = Ws.Cfg.GetValueOrDefault("SHIPMENT_BLOB_PATH_PATTERN");
+                if (string.IsNullOrWhiteSpace(pattern)) pattern = "SHIP/{shipment_no}/{file}";
+                var name = $"{t.EvidenceTypeId:00}_{BlobStore.Safe(f.Name, 140)}";
+                var path = pattern.Replace("{shipment_no}", BlobStore.Safe(_s.ShipmentNo)).Replace("{file}", name);
+                await using var stream = f.OpenReadStream(Ws.UploadMaxBytes);
+                var up = await Blobs.UploadAsync(path, stream, f.ContentType, new Dictionary<string, string>
+                {
+                    ["doc_type"] = "DG_SHIPMENT", ["shipment_no"] = _s.ShipmentNo, ["location_code"] = _s.LocationCode ?? "",
+                    ["country"] = Loc?.CountryCode ?? "", ["status"] = "CURRENT", ["tier_target"] = "hot"
+                });
+                var id = await Ships.AddEvidenceAsync(_s.ShipmentId, t.EvidenceTypeId, f.Name, up.Account, up.Container, up.Path, f.ContentType, up.Size, up.Sha256, Ua.Upn);
+                await Repo.AuditAsync(Ua.Upn, "FILE_UPLOAD", "dg_evidence", id.ToString(), _s.ShipperEmployeeId, up.Path);
+            });
+            if (ok) Toast.Show($"{f.Name} attached to {t.EvidenceName}");
+        }
+        _evidence = await Ships.EvidenceAsync(_s.ShipmentId);
+        _busy = false;
+    }
+
+    private async Task RemoveEvidence(EvidenceRow f)
+    {
+        if (await RunAsync(() => Ships.RemoveEvidenceAsync(f.EvidenceId)))
+            _evidence = await Ships.EvidenceAsync(_s.ShipmentId);
+    }
+}

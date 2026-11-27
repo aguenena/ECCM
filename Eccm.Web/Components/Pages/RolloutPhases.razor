@@ -1,0 +1,583 @@
+@page "/rollout"
+@inject RolloutRepository Phases
+
+<PageTitle>ECCM · Rollout phases</PageTitle>
+
+<section class="wrap">
+    <div class="head">
+        <div><h1>Rollout phases</h1><p>Each phase = credential groups / types × where it is switched on: GeoRegion, country, region, state, area or office. The most specific rule wins for an office: Office, then Area, State, Region, Country, GeoRegion, Global. A phase is on only while its status is Pilot, Live or Complete.</p></div>
+        <div class="btns">
+            <button class="btn @(_tab == "phases" ? "primary" : "")" @onclick='() => _tab = "phases"'>Phases</button>
+            <button class="btn @(_tab == "offices" ? "primary" : "")" @onclick='() => _tab = "offices"'>By office</button>
+            <button class="btn @(_tab == "areas" ? "primary" : "")" @onclick='() => _tab = "areas"'>Areas</button>
+            @if (Admin) { <button class="btn" @onclick="NewPhase">Add phase</button> }
+        </div>
+    </div>
+    <PageStatus Loading="Loading" Error="@Error" />
+
+    @if (!Loading && Error is null)
+    {
+        if (!R.Installed)
+        {
+            <div class="note bad"><div><b>Not set up yet</b> Run <span class="mono">sql\app\10_eccm_rollout_phases.sql</span> in AmSpecApps. Until then nothing is gated by phase and DG shipments follow cfg SHIPMENTS_ENABLED_YN.</div></div>
+        }
+        else if (_tab == "areas")
+        {
+            @AreasTab()
+        }
+        else if (_tab == "offices")
+        {
+            @OfficesTab()
+        }
+        else
+        {
+            @PhasesTab()
+        }
+    }
+</section>
+
+@code {
+    private Rollout R => Ws.Rollout;
+    private bool Admin => Ua.IsAdmin;
+
+    private string _tab = "phases";
+    private string? _sel;                         // selected phase
+    private RolloutPhase? _phaseEdit;
+    private bool _phaseNew, _activateTypes = true;
+    private PhaseItem? _itemNew;
+    private string _itemTarget = "";
+    private PhaseScope? _scopeEdit;
+    private AreaRow? _areaEdit;
+    private bool _areaNew;
+    private string _areaQ = "", _areaCountry = "";
+    private string _fGeo = "", _fCountry = "", _fQ = "";
+    private int _fType;
+
+    private List<DocType> _types = [];
+    private List<DocGroup> _groups = [];
+    private List<(string Code, string Name, string? Type)> _regions = [];
+    private List<(string Code, string Name, string? Geo)> _countries = [];
+    private List<(string Key, string Name)> _states = [];
+    private Dictionary<(string Phase, string Loc), bool> _live = new();
+
+    protected override async Task LoadAsync()
+    {
+        _types = Ws.Types.ToList();
+        _groups = Ws.Groups.ToList();
+        _regions = await Repo.RegionsAsync();
+        if (R.Installed)
+        {
+            _countries = await Phases.CountriesAsync();
+            _states = await Phases.StatesAsync();
+        }
+        Recompute();
+        if (_sel is null || R.Phase(_sel) is null) _sel = R.Phases.FirstOrDefault()?.PhaseCode;
+    }
+
+    private void Recompute()
+    {
+        _live = new();
+        foreach (var l in ActiveOffices)
+        {
+            var p = R.PlaceOf(l);
+            foreach (var ph in R.Phases) _live[(ph.PhaseCode, l.LocationCode)] = R.PhaseLive(ph.PhaseCode, p);
+        }
+    }
+
+    private IEnumerable<LocationRow> ActiveOffices => R.Locations.Where(l => l.ActiveYN);
+    private int LiveOffices(string phase) => ActiveOffices.Count(l => _live.GetValueOrDefault((phase, l.LocationCode)));
+    private RolloutPhase? Sel => R.Phase(_sel);
+
+    // ------------------------------------------------------------------ labels
+    private string ItemLabel(PhaseItem i) => i.ItemKind switch
+    {
+        "TYPE" => _types.FirstOrDefault(t => t.DocTypeId == i.DocTypeId) is { } t ? $"{t.DocName}" : $"Type {i.DocTypeId}",
+        "GROUP" => _groups.FirstOrDefault(g => g.GroupCode == i.GroupCode)?.GroupName ?? i.GroupCode ?? "",
+        "FEATURE" => R.Feature(i.FeatureCode ?? "")?.FeatureName ?? i.FeatureCode ?? "",
+        _ => ""
+    };
+
+    private string ScopeLabel(PhaseScope s)
+    {
+        var v = s.ScopeValue ?? "";
+        switch (s.ScopeLevel)
+        {
+            case "GLOBAL": return "All offices";
+            case "COUNTRY": { var c = _countries.FirstOrDefault(x => x.Code == v); return c.Code is null ? v : $"{c.Name} ({c.Code})"; }
+            case "REGION": { var r = _regions.FirstOrDefault(x => x.Code == v); return r.Code is null ? v : $"{r.Code} · {r.Name}"; }
+            case "STATE": { var st = _states.FirstOrDefault(x => x.Key == v); return st.Key is null ? v : $"{st.Name} ({st.Key})"; }
+            case "AREA": { var a = R.Areas.FirstOrDefault(x => string.Equals(x.AreaCode, v, StringComparison.OrdinalIgnoreCase)); return a is null ? v : $"{a.AreaName} ({a.Locations.Count} offices)"; }
+            case "LOCATION": { var l = R.Location(v); return l is null ? v : $"{l.LocationName} ({l.LocationCode}) + sub-locations"; }
+            default: return v;
+        }
+    }
+
+    private IEnumerable<string> Geos => _countries.Where(c => c.Geo is not null).Select(c => c.Geo!).Distinct().Order();
+
+    // ================================================================== Phases tab
+    private RenderFragment PhasesTab() => __builder =>
+    {
+        <div class="grid3">
+            @foreach (var p in R.Phases)
+            {
+                var live = LiveOffices(p.PhaseCode);
+                var items = R.Items.Count(i => i.PhaseCode == p.PhaseCode);
+                <button class="typecard @(p.PhaseCode == _sel ? "on" : "")" @onclick="() => Select(p.PhaseCode)">
+                    <div class="top-row"><span class="code">@p.PhaseCode</span><span class="chip @Rollout.StatusChip(p.Status)">@Rollout.StatusLabel(p.Status)</span></div>
+                    <div><b>@p.PhaseName</b><div class="sub">@(R.TypesOf(p.PhaseCode).Count) credential types@(R.Items.Any(i => i.PhaseCode == p.PhaseCode && i.ItemKind == "FEATURE") ? " · feature" : "") · @items item(s)</div></div>
+                    <dl>
+                        <dt>Go-live</dt><dd>@Fmt.D(p.ActualGoLive ?? p.PlannedGoLive)</dd>
+                        <dt>Offices on</dt><dd>@live / @ActiveOffices.Count()</dd>
+                    </dl>
+                </button>
+            }
+            @if (R.Phases.Count == 0) { <div class="note info"><div><b>No phases yet</b> Add the first one with <i>Add phase</i>.</div></div> }
+        </div>
+
+        if (_phaseEdit is not null)
+        {
+            <div class="panel"><div class="ph"><h2>@(_phaseNew ? "New phase" : $"Edit {_phaseEdit.PhaseCode}")</h2></div>
+                <div class="inline-form">
+                    <div class="field" style="min-width:110px"><label class="label">Code</label><input class="mono" maxlength="10" @bind="_phaseEdit.PhaseCode" readonly="@(!_phaseNew)" placeholder="P8"></div>
+                    <div class="field" style="min-width:260px"><label class="label">Name</label><input @bind="_phaseEdit.PhaseName" placeholder="e.g. Terminal access - LATAM"></div>
+                    <div class="field" style="min-width:90px"><label class="label">Order</label><input type="number" @bind="_phaseEdit.SortOrder"></div>
+                    <div class="field"><label class="label">Status</label><select @bind="_phaseEdit.Status">@foreach (var s in Rollout.Statuses) { <option value="@s">@Rollout.StatusLabel(s)</option> }</select>
+                        <span class="hint">Pilot / Live / Complete = switched on</span></div>
+                    <div class="field"><label class="label">Planned start</label><input type="date" @bind="_phaseEdit.PlannedStart"></div>
+                    <div class="field"><label class="label">Planned go-live</label><input type="date" @bind="_phaseEdit.PlannedGoLive"></div>
+                    <div class="field"><label class="label">Planned finish</label><input type="date" @bind="_phaseEdit.PlannedFinish"><span class="hint">incl. hypercare</span></div>
+                    <div class="field"><label class="label">Actual go-live</label><input type="date" @bind="_phaseEdit.ActualGoLive"></div>
+                    <div class="field" style="min-width:320px"><label class="label">Description</label><input @bind="_phaseEdit.PhaseDescription"></div>
+                    <div class="field" style="min-width:260px"><label class="label">Notes</label><input @bind="_phaseEdit.Notes"></div>
+                    @if (Rollout.IsLiveStatus(_phaseEdit.Status))
+                    {
+                        <div class="field"><label class="label">&nbsp;</label><label class="crumb" title="Sets catalog Active = Y for every credential type of this phase"><input type="checkbox" @bind="_activateTypes"> activate its types in the catalog</label></div>
+                    }
+                    <button class="btn primary" disabled="@(string.IsNullOrWhiteSpace(_phaseEdit.PhaseCode) || string.IsNullOrWhiteSpace(_phaseEdit.PhaseName))" @onclick="SavePhase">Save</button>
+                    <button class="btn ghost" @onclick="() => _phaseEdit = null">Cancel</button>
+                </div>
+            </div>
+        }
+
+        if (Sel is { } ph)
+        {
+            var items = R.Items.Where(i => i.PhaseCode == ph.PhaseCode).OrderBy(i => i.ItemKind == "FEATURE" ? 2 : i.ItemKind == "GROUP" ? 0 : 1).ThenBy(ItemLabel).ToList();
+            var scopes = R.Scopes.Where(s => s.PhaseCode == ph.PhaseCode).OrderBy(s => Array.IndexOf(Rollout.Levels, s.ScopeLevel)).ThenBy(s => s.ScopeValue).ToList();
+            var covered = _types.Where(t => R.TypesOf(ph.PhaseCode).Contains(t.DocTypeId)).ToList();
+            <div class="panel">
+                <div class="ph"><h2>@ph.PhaseCode · @ph.PhaseName</h2>
+                    <span class="chip @Rollout.StatusChip(ph.Status)">@Rollout.StatusLabel(ph.Status)</span>
+                    <span class="crumb">@Fmt.D(ph.PlannedStart) → go-live @Fmt.D(ph.ActualGoLive ?? ph.PlannedGoLive) → @Fmt.D(ph.PlannedFinish) · @(ph.ModifiedBy ?? ph.CreatedBy) @Fmt.D(ph.ModifiedOn ?? ph.CreatedOn)</span>
+                    @if (Admin)
+                    {
+                        <div class="btns"><button class="btn sm" @onclick="() => EditPhase(ph)">Edit</button><button class="btn sm ghost" @onclick="() => DeletePhase(ph)">Delete</button></div>
+                    }
+                </div>
+                @if (!string.IsNullOrWhiteSpace(ph.PhaseDescription) || !string.IsNullOrWhiteSpace(ph.Notes))
+                {
+                    <div class="pb crumb">@ph.PhaseDescription @(string.IsNullOrWhiteSpace(ph.Notes) ? "" : " · " + ph.Notes)</div>
+                }
+            </div>
+
+            <div class="grid2">
+                <div class="panel">
+                    <div class="ph"><h2>What · credential groups &amp; types</h2><span class="crumb">@covered.Count type(s) covered</span></div>
+                    <div class="tbl"><table>
+                        <thead><tr><th>Kind</th><th>Item</th><th>Rule</th><th>Catalog</th><th></th></tr></thead>
+                        <tbody>
+                            @foreach (var i in items)
+                            {
+                                var t = i.DocTypeId is int id ? _types.FirstOrDefault(x => x.DocTypeId == id) : null;
+                                <tr>
+                                    <td><span class="chip neutral">@(i.ItemKind switch { "GROUP" => "Group", "TYPE" => "Type", _ => "Feature" })</span></td>
+                                    <td>@ItemLabel(i)@if (t is not null) { <span class="src">@t.DocCode</span> }@if (i.ItemKind == "GROUP") { <div class="crumb">every type in the group, now and later</div> }@if (!string.IsNullOrEmpty(i.Notes)) { <div class="crumb">@i.Notes</div> }</td>
+                                    <td><span class="chip @(i.IncludeYN ? "ok" : "bad")">@(i.IncludeYN ? "Include" : "Exclude")</span></td>
+                                    <td>@if (t is not null) { <span class="chip @(t.ActiveYN ? "ok" : "warn")">@(t.ActiveYN ? "Active" : "Inactive")</span> } else if (i.ItemKind == "FEATURE") { var f = R.Feature(i.FeatureCode ?? ""); <span class="crumb">@(f?.AppRoute) @(f?.ParentDocTypeId is int pid ? "· needs " + (_types.FirstOrDefault(x => x.DocTypeId == pid)?.DocCode ?? "") : "")</span> }</td>
+                                    <td>@if (Admin) { <button class="btn sm ghost" @onclick="() => RemoveItem(i)">Remove</button> }</td>
+                                </tr>
+                            }
+                            @if (items.Count == 0) { <tr><td colspan="5" class="empty">Nothing in this phase yet.</td></tr> }
+                        </tbody>
+                    </table></div>
+                    @if (covered.Count > 0)
+                    {
+                        <div class="strip"><span class="spark">@foreach (var t in covered) { <span class="chip @(t.ActiveYN ? "info" : "neutral")" title="@(t.ActiveYN ? "active in the catalog" : "inactive in the catalog - not offered anywhere")">@t.DocCode</span> }</span></div>
+                    }
+                    @if (Admin)
+                    {
+                        if (_itemNew is null)
+                        {
+                            <div class="inline-form"><button class="btn sm" @onclick="NewItem">Add group / type</button></div>
+                        }
+                        else
+                        {
+                            <div class="inline-form">
+                                <div class="field"><label class="label">Kind</label><select value="@_itemNew.ItemKind" @onchange='e => { _itemNew!.ItemKind = e.Value?.ToString() ?? "TYPE"; _itemTarget = string.Empty; }'>
+                                    <option value="GROUP">Credential group</option><option value="TYPE">Credential type</option></select></div>
+                                <div class="field" style="min-width:240px"><label class="label">@(_itemNew.ItemKind switch { "GROUP" => "Group", "TYPE" => "Type", _ => "Feature" })</label>
+                                    <select @bind="_itemTarget"><option value="">choose…</option>
+                                        @if (_itemNew.ItemKind == "GROUP") { foreach (var g in _groups) { <option value="@g.GroupCode">@g.GroupName</option> } }
+                                        else if (_itemNew.ItemKind == "TYPE") { foreach (var t in _types.OrderBy(x => x.GroupSort ?? 999).ThenBy(x => x.DocName)) { <option value="@t.DocTypeId">@($"{t.DocName} ({t.DocCode}){(t.GroupName is null ? "" : " · " + t.GroupName)}")</option> } }
+                                        else { foreach (var f in R.Features) { <option value="@f.FeatureCode">@f.FeatureName</option> } }
+                                    </select></div>
+                                @if (_itemNew.ItemKind == "TYPE")
+                                {
+                                    <div class="field"><label class="label">Rule</label><select @bind="_itemNew.IncludeYN"><option value="true">Include</option><option value="false">Exclude (from a group item)</option></select></div>
+                                }
+                                <div class="field" style="min-width:200px"><label class="label">Note</label><input @bind="_itemNew.Notes"></div>
+                                <button class="btn primary" disabled="@(_itemTarget.Length == 0)" @onclick="AddItem">Add</button>
+                                <button class="btn ghost" @onclick="() => _itemNew = null">Cancel</button>
+                            </div>
+                        }
+                    }
+                </div>
+
+                <div class="panel">
+                    <div class="ph"><h2>Where · scope</h2><span class="crumb">@LiveOffices(ph.PhaseCode) of @ActiveOffices.Count() active offices on</span></div>
+                    <div class="tbl"><table class="matrix">
+                        <thead><tr><th>Level</th><th>Applies to</th><th>Setting</th><th>From</th><th title="sp_to_eccm.py loads AIMS terminals here">Terminals</th><th>Note</th><th></th></tr></thead>
+                        <tbody>
+                            @foreach (var s in scopes)
+                            {
+                                <tr>
+                                    <td>@Rollout.LevelLabel(s.ScopeLevel)</td>
+                                    <td>@ScopeLabel(s)</td>
+                                    <td><span class="chip @(s.EnabledYN ? "ok" : "neutral")">@(s.EnabledYN ? "On" : "Off")</span></td>
+                                    <td class="num">@(s.GoLive is null ? "phase" : Fmt.D(s.GoLive))</td>
+                                    <td class="c"><span class="dot @(s.LoadTerminalsYN ? "" : "off")"></span></td>
+                                    <td class="wrapt crumb">@s.Notes</td>
+                                    <td style="white-space:nowrap">@if (Admin) { <button class="btn sm ghost" @onclick="() => _scopeEdit = s.Clone()">Edit</button><button class="btn sm ghost" @onclick="() => DeleteScope(s)">Remove</button> }</td>
+                                </tr>
+                            }
+                            @if (scopes.Count == 0) { <tr><td colspan="7" class="empty">No scope rule: the phase is off everywhere.</td></tr> }
+                        </tbody>
+                    </table></div>
+                    @if (Admin)
+                    {
+                        if (_scopeEdit is null)
+                        {
+                            <div class="inline-form"><button class="btn sm" @onclick='() => _scopeEdit = new PhaseScope { PhaseCode = ph.PhaseCode, ScopeLevel = "COUNTRY", EnabledYN = true }'>Add scope rule</button></div>
+                        }
+                        else
+                        {
+                            <div class="inline-form">
+                                <div class="field"><label class="label">Level</label><select value="@_scopeEdit.ScopeLevel" @onchange='e => { _scopeEdit!.ScopeLevel = e.Value?.ToString() ?? "COUNTRY"; _scopeEdit.ScopeValue = null; }'>
+                                    @foreach (var lv in Rollout.Levels) { <option value="@lv">@Rollout.LevelLabel(lv)</option> }</select></div>
+                                @if (_scopeEdit.ScopeLevel != "GLOBAL")
+                                {
+                                    <div class="field" style="min-width:240px"><label class="label">@Rollout.LevelLabel(_scopeEdit.ScopeLevel)</label>
+                                        <select @bind="_scopeEdit.ScopeValue"><option value="">choose…</option>
+                                            @switch (_scopeEdit.ScopeLevel)
+                                            {
+                                                case "GEO": foreach (var g in Geos) { <option value="@g">@g</option> } break;
+                                                case "COUNTRY": foreach (var c in _countries) { <option value="@c.Code">@($"{c.Name} ({c.Code}){(c.Geo is null ? "" : " · " + c.Geo)}")</option> } break;
+                                                case "REGION": foreach (var r in _regions) { <option value="@r.Code">@($"{r.Code} · {r.Name}{(r.Type == "DIVISION" ? " (division)" : "")}")</option> } break;
+                                                case "STATE": foreach (var st in _states) { <option value="@st.Key">@($"{st.Name} ({st.Key})")</option> } break;
+                                                case "AREA": foreach (var a in R.Areas.Where(a => a.ActiveYN)) { <option value="@a.AreaCode">@($"{a.AreaName} ({a.Locations.Count} offices)")</option> } break;
+                                                case "LOCATION": foreach (var l in ActiveOffices.OrderBy(l => l.CountryCode).ThenBy(l => l.LocationName)) { <option value="@l.LocationCode">@($"{l.LocationName} ({l.LocationCode}) · {l.CountryCode}")</option> } break;
+                                            }
+                                        </select>
+                                        @if (_scopeEdit.ScopeLevel == "AREA" && !R.Areas.Any(a => a.ActiveYN)) { <span class="hint">No areas yet - add one on the <a class="linkbtn" @onclick='() => _tab = "areas"'>Areas</a> tab</span> }
+                                    </div>
+                                }
+                                <div class="field"><label class="label">Setting</label><select @bind="_scopeEdit.EnabledYN"><option value="true">On</option><option value="false">Off (exclude)</option></select></div>
+                                <div class="field"><label class="label">From</label><input type="date" @bind="_scopeEdit.GoLive"><span class="hint">empty = when the phase is on</span></div>
+                                <div class="field"><label class="label">&nbsp;</label><label class="crumb"><input type="checkbox" @bind="_scopeEdit.LoadTerminalsYN"> load AIMS terminals</label></div>
+                                <div class="field" style="min-width:200px"><label class="label">Note</label><input @bind="_scopeEdit.Notes"></div>
+                                <button class="btn primary" disabled="@(_scopeEdit.ScopeLevel != "GLOBAL" && string.IsNullOrWhiteSpace(_scopeEdit.ScopeValue))" @onclick="SaveScope">Save rule</button>
+                                <button class="btn ghost" @onclick="() => _scopeEdit = null">Cancel</button>
+                            </div>
+                        }
+                    }
+                </div>
+            </div>
+            <div class="note info"><div><b>How it works</b> A credential type that is in at least one phase is offered (Add credential, My credentials, expected / gap lists) only to employees whose office is covered by a phase that is on. Types in no phase follow the catalog <i>Active</i> flag only. Existing records always stay visible. Features such as DG shipments are not phases: they are switched on / off on their credential type (Credential catalog → DG → Features) and work wherever that type is rolled out. Changes apply at the next data refresh (about 2 minutes) for other users.</div></div>
+        }
+    };
+
+    // ================================================================== By office tab
+    private RenderFragment OfficesTab() => __builder =>
+    {
+        var offices = ActiveOffices
+            .Where(l => _fGeo.Length == 0 || l.GeoRegion == _fGeo)
+            .Where(l => _fCountry.Length == 0 || l.CountryCode == _fCountry)
+            .Where(l => _fQ.Trim().Length == 0 || $"{l.LocationName} {l.LocationCode} {l.RegionCode}".Contains(_fQ.Trim(), StringComparison.OrdinalIgnoreCase))
+            .OrderBy(l => l.GeoRegion).ThenBy(l => l.CountryCode).ThenBy(l => l.LocationName).ToList();
+        var type = _types.FirstOrDefault(t => t.DocTypeId == _fType);
+        <div class="panel">
+            <div class="ph"><h2>Effective setting by office</h2>
+                <div class="btns">
+                    <select @bind="_fGeo"><option value="">All GeoRegions</option>@foreach (var g in Geos) { <option value="@g">@g</option> }</select>
+                    <select @bind="_fCountry"><option value="">All countries</option>@foreach (var c in _countries.Where(c => _fGeo.Length == 0 || c.Geo == _fGeo)) { <option value="@c.Code">@c.Name</option> }</select>
+                    <input @bind="_fQ" @bind:event="oninput" placeholder="Office, code or region">
+                    <select @bind="_fType"><option value="0">Credential available? (pick a type)</option>@foreach (var t in _types.Where(t => t.ActiveYN)) { <option value="@t.DocTypeId">@t.DocName</option> }</select>
+                </div>
+            </div>
+            <div class="tbl"><table class="matrix">
+                <thead><tr><th>Office</th><th>Country</th><th>Region</th>
+                    @foreach (var p in R.Phases) { <th class="c" title="@p.PhaseName · @Rollout.StatusLabel(p.Status)">@p.PhaseCode</th> }
+                    @if (type is not null) { <th class="c">@type.DocCode</th> }
+                    @if (R.Feature(Rollout.DgShipments) is not null) { <th class="c" title="DG shipments + F 101: DG feature switch @(R.Feature(Rollout.DgShipments)?.EnabledYN == true ? "on" : "off") × DG rolled out">Shipments</th> }
+                </tr></thead>
+                <tbody>
+                    @foreach (var l in offices.Take(_showOffices))
+                    {
+                        var place = R.PlaceOf(l);
+                        <tr>
+                            <td>@l.LocationName <span class="src">@l.LocationCode</span>@if (l.RollupMainCode is not null && l.RollupMainCode != l.LocationCode) { <div class="crumb">sub-location of @l.RollupMainCode</div> }</td>
+                            <td>@l.CountryCode <span class="crumb">@l.GeoRegion</span></td>
+                            <td>@Fmt.Dash(l.RegionCode)</td>
+                            @foreach (var p in R.Phases)
+                            {
+                                var on = _live.GetValueOrDefault((p.PhaseCode, l.LocationCode));
+                                <td class="c" title="@R.Explain(p.PhaseCode, place)"><span class="dot @(on ? "" : "off")"></span></td>
+                            }
+                            @if (type is not null)
+                            {
+                                var ok = R.TypeAvailable(type, place);
+                                <td class="c"><span class="chip @(ok ? "ok" : "neutral")">@(ok ? "yes" : "no")</span></td>
+                            }
+                            @if (R.Feature(Rollout.DgShipments) is not null)
+                            {
+                                <td class="c"><span class="dot @(R.FeatureLive(Rollout.DgShipments, place) ? "" : "off")"></span></td>
+                            }
+                        </tr>
+                    }
+                    @if (offices.Count > _showOffices) { <tr><td colspan="@(R.Phases.Count + 5)"><button class="btn sm ghost" @onclick="() => _showOffices += 200">Show more (@(offices.Count - _showOffices) left)</button></td></tr> }
+                    @if (offices.Count == 0) { <tr><td colspan="@(R.Phases.Count + 5)" class="empty">No office matches.</td></tr> }
+                </tbody>
+            </table></div>
+            <div class="strip"><span>@offices.Count offices · hover a dot for the rule that decides</span><span>Same logic as eccm.v_rollout_phase_location / v_rollout_type_location (Power BI, loader)</span></div>
+        </div>
+    };
+    private int _showOffices = 200;
+
+    // ================================================================== Areas tab
+    private RenderFragment AreasTab() => __builder =>
+    {
+        <div class="panel">
+            <div class="ph"><h2>Areas</h2><span class="crumb">named groups of offices for phase scope · an office also covers its sub-locations</span>
+                @if (Admin) { <div class="btns"><button class="btn sm" @onclick="NewArea">Add area</button></div> }
+            </div>
+            <div class="tbl"><table>
+                <thead><tr><th>Code</th><th>Area</th><th>Offices</th><th>Used by</th><th>Active</th><th></th></tr></thead>
+                <tbody>
+                    @foreach (var a in R.Areas)
+                    {
+                        var used = R.Scopes.Where(s => s.ScopeLevel == "AREA" && string.Equals(s.ScopeValue, a.AreaCode, StringComparison.OrdinalIgnoreCase)).Select(s => s.PhaseCode).Distinct().ToList();
+                        <tr style="@(a.ActiveYN ? "" : "opacity:.55")">
+                            <td class="mono">@a.AreaCode</td>
+                            <td><b>@a.AreaName</b>@if (!string.IsNullOrEmpty(a.AreaDescription)) { <div class="crumb">@a.AreaDescription</div> }</td>
+                            <td class="wrapt">@string.Join(", ", a.Locations.Select(c => R.Location(c)?.LocationName ?? c))</td>
+                            <td>@(used.Count == 0 ? "—" : string.Join(", ", used))</td>
+                            <td class="c"><span class="dot @(a.ActiveYN ? "" : "off")"></span></td>
+                            <td style="white-space:nowrap">@if (Admin) { <button class="btn sm ghost" @onclick="() => EditArea(a)">Edit</button><button class="btn sm ghost" @onclick="() => DeleteArea(a)">Delete</button> }</td>
+                        </tr>
+                    }
+                    @if (R.Areas.Count == 0) { <tr><td colspan="6" class="empty">No areas yet. An area groups offices across regions or countries, e.g. "Houston Ship Channel" or "Singapore + Malaysia pilot".</td></tr> }
+                </tbody>
+            </table></div>
+        </div>
+
+        if (_areaEdit is not null)
+        {
+            var pick = ActiveOffices.Where(l => _areaCountry.Length == 0 || l.CountryCode == _areaCountry)
+                                    .Where(l => _areaQ.Trim().Length == 0 || $"{l.LocationName} {l.LocationCode} {l.RegionCode}".Contains(_areaQ.Trim(), StringComparison.OrdinalIgnoreCase))
+                                    .OrderByDescending(l => _areaEdit.Locations.Contains(l.LocationCode)).ThenBy(l => l.CountryCode).ThenBy(l => l.LocationName).Take(300).ToList();
+            <div class="panel"><div class="ph"><h2>@(_areaNew ? "New area" : $"Edit {_areaEdit.AreaCode}")</h2><span class="crumb">@_areaEdit.Locations.Count office(s) selected</span></div>
+                <div class="inline-form">
+                    <div class="field"><label class="label">Code</label><input class="mono" maxlength="20" @bind="_areaEdit.AreaCode" readonly="@(!_areaNew)" placeholder="HSC"></div>
+                    <div class="field" style="min-width:240px"><label class="label">Name</label><input @bind="_areaEdit.AreaName" placeholder="Houston Ship Channel"></div>
+                    <div class="field" style="min-width:280px"><label class="label">Description</label><input @bind="_areaEdit.AreaDescription"></div>
+                    <div class="field"><label class="label">&nbsp;</label><label class="crumb"><input type="checkbox" @bind="_areaEdit.ActiveYN"> active</label></div>
+                    <button class="btn primary" disabled="@(string.IsNullOrWhiteSpace(_areaEdit.AreaCode) || string.IsNullOrWhiteSpace(_areaEdit.AreaName) || _areaEdit.Locations.Count == 0)" @onclick="SaveArea">Save area</button>
+                    <button class="btn ghost" @onclick="() => _areaEdit = null">Cancel</button>
+                </div>
+                <div class="inline-form">
+                    <div class="field"><label class="label">Country</label><select @bind="_areaCountry"><option value="">All</option>@foreach (var c in _countries) { <option value="@c.Code">@c.Name</option> }</select></div>
+                    <div class="field" style="min-width:220px"><label class="label">Find office</label><input @bind="_areaQ" @bind:event="oninput" placeholder="name, code or region"></div>
+                </div>
+                <div class="tbl" style="max-height:420px;overflow:auto"><table>
+                    <thead><tr><th></th><th>Office</th><th>Country</th><th>Region</th><th>Class</th></tr></thead>
+                    <tbody>
+                        @foreach (var l in pick)
+                        {
+                            var on = _areaEdit.Locations.Contains(l.LocationCode);
+                            <tr>
+                                <td><input type="checkbox" checked="@on" @onchange="e => ToggleAreaOffice(l.LocationCode, e.Value is true)"></td>
+                                <td>@l.LocationName <span class="src">@l.LocationCode</span></td>
+                                <td>@l.CountryCode</td><td>@Fmt.Dash(l.RegionCode)</td><td class="crumb">@l.LocationClass</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table></div>
+            </div>
+        }
+    };
+
+    // ================================================================== actions
+    private void Select(string code) { _sel = code; _itemNew = null; _scopeEdit = null; }
+
+    private void NewPhase()
+    {
+        var next = R.Phases.Count == 0 ? 10 : R.Phases.Max(p => p.SortOrder) + 10;
+        _phaseEdit = new RolloutPhase { Status = "PLANNED", SortOrder = next };
+        _phaseNew = true;
+        _tab = "phases";
+    }
+
+    private void EditPhase(RolloutPhase p) { _phaseEdit = p.Clone(); _phaseNew = false; _activateTypes = true; }
+
+    private async Task SavePhase()
+    {
+        if (_phaseEdit is null) return;
+        var p = _phaseEdit;
+        p.PhaseCode = p.PhaseCode.Trim().ToUpperInvariant();
+        if (_phaseNew && R.Phase(p.PhaseCode) is not null) { Toast.Show($"Phase {p.PhaseCode} already exists", error: true); return; }
+        var activated = 0;
+        if (await RunAsync(async () =>
+        {
+            await Phases.SavePhaseAsync(p, _phaseNew, Ua.Upn);
+            if (!_phaseNew && _activateTypes && Rollout.IsLiveStatus(p.Status)) activated = await Phases.ActivatePhaseTypesAsync(p.PhaseCode);
+            await Repo.AuditAsync(Ua.Upn, _phaseNew ? "PHASE_ADD" : "PHASE_EDIT", "rollout_phase", p.PhaseCode, null,
+                $"{p.PhaseName} status {p.Status} go-live {Fmt.D(p.PlannedGoLive)} actual {Fmt.D(p.ActualGoLive)}{(activated > 0 ? $" · {activated} type(s) activated" : "")}");
+        }))
+        {
+            Toast.Show($"{p.PhaseCode} saved{(activated > 0 ? $" · {activated} credential type(s) activated in the catalog" : "")}");
+            _sel = p.PhaseCode;
+            _phaseEdit = null;
+            await ReloadAsync();
+            Recompute();
+        }
+    }
+
+    private async Task DeletePhase(RolloutPhase p)
+    {
+        if (await RunAsync(async () =>
+        {
+            await Phases.DeletePhaseAsync(p.PhaseCode);
+            await Repo.AuditAsync(Ua.Upn, "PHASE_DELETE", "rollout_phase", p.PhaseCode, null, p.PhaseName);
+        }))
+        {
+            Toast.Show($"{p.PhaseCode} deleted with its items and scope rules");
+            _sel = null;
+            await ReloadAsync();
+            Recompute();
+        }
+    }
+
+    private void NewItem() { _itemNew = new PhaseItem { PhaseCode = _sel ?? "", ItemKind = "TYPE", IncludeYN = true }; _itemTarget = ""; }
+
+    private async Task AddItem()
+    {
+        if (_itemNew is null || _itemTarget.Length == 0) return;
+        var i = _itemNew;
+        i.GroupCode = i.ItemKind == "GROUP" ? _itemTarget : null;
+        i.DocTypeId = i.ItemKind == "TYPE" && int.TryParse(_itemTarget, out var id) ? id : null;
+        i.FeatureCode = i.ItemKind == "FEATURE" ? _itemTarget : null;
+        if (await RunAsync(async () =>
+        {
+            await Phases.AddItemAsync(i, Ua.Upn);
+            await Repo.AuditAsync(Ua.Upn, "PHASE_ITEM_ADD", "rollout_phase", i.PhaseCode, null, $"{i.ItemKind} {_itemTarget} include {i.IncludeYN}");
+        }))
+        {
+            Toast.Show($"{ItemLabel(i)} added to {i.PhaseCode}");
+            _itemNew = null;
+            await ReloadAsync();
+            Recompute();
+        }
+    }
+
+    private async Task RemoveItem(PhaseItem i)
+    {
+        var label = ItemLabel(i);
+        if (await RunAsync(async () =>
+        {
+            await Phases.RemoveItemAsync(i.ItemId);
+            await Repo.AuditAsync(Ua.Upn, "PHASE_ITEM_REMOVE", "rollout_phase", i.PhaseCode, null, $"{i.ItemKind} {label}");
+        }))
+        {
+            Toast.Show($"{label} removed from {i.PhaseCode}");
+            await ReloadAsync();
+            Recompute();
+        }
+    }
+
+    private async Task SaveScope()
+    {
+        if (_scopeEdit is null) return;
+        var s = _scopeEdit;
+        if (s.ScopeLevel == "GLOBAL") s.ScopeValue = null;
+        var dup = R.Scopes.FirstOrDefault(x => x.PhaseCode == s.PhaseCode && x.ScopeId != s.ScopeId && x.ScopeLevel == s.ScopeLevel
+                                               && string.Equals(x.ScopeValue ?? "", s.ScopeValue ?? "", StringComparison.OrdinalIgnoreCase));
+        if (dup is not null) { Toast.Show("That place already has a rule in this phase - edit it instead", error: true); return; }
+        if (await RunAsync(async () =>
+        {
+            await Phases.SaveScopeAsync(s, Ua.Upn);
+            await Repo.AuditAsync(Ua.Upn, s.ScopeId == 0 ? "PHASE_SCOPE_ADD" : "PHASE_SCOPE_EDIT", "rollout_phase", s.PhaseCode, null,
+                $"{s.ScopeLevel} {s.ScopeValue} {(s.EnabledYN ? "on" : "off")} from {Fmt.D(s.GoLive)} terminals {s.LoadTerminalsYN}");
+        }))
+        {
+            Toast.Show("Scope rule saved");
+            _scopeEdit = null;
+            await ReloadAsync();
+            Recompute();
+        }
+    }
+
+    private async Task DeleteScope(PhaseScope s)
+    {
+        if (await RunAsync(async () =>
+        {
+            await Phases.DeleteScopeAsync(s.ScopeId);
+            await Repo.AuditAsync(Ua.Upn, "PHASE_SCOPE_REMOVE", "rollout_phase", s.PhaseCode, null, $"{s.ScopeLevel} {s.ScopeValue}");
+        }))
+        {
+            Toast.Show("Scope rule removed · the next broader rule applies");
+            await ReloadAsync();
+            Recompute();
+        }
+    }
+
+    private void NewArea() { _areaEdit = new AreaRow { ActiveYN = true }; _areaNew = true; _areaQ = ""; }
+    private void EditArea(AreaRow a) { _areaEdit = new AreaRow { AreaCode = a.AreaCode, AreaName = a.AreaName, AreaDescription = a.AreaDescription, ActiveYN = a.ActiveYN, Locations = a.Locations.ToList() }; _areaNew = false; _areaQ = ""; }
+
+    private void ToggleAreaOffice(string code, bool on)
+    {
+        if (_areaEdit is null) return;
+        _areaEdit.Locations.RemoveAll(c => string.Equals(c, code, StringComparison.OrdinalIgnoreCase));
+        if (on) _areaEdit.Locations.Add(code);
+    }
+
+    private async Task SaveArea()
+    {
+        if (_areaEdit is null) return;
+        var a = _areaEdit;
+        if (_areaNew && R.Areas.Any(x => string.Equals(x.AreaCode, a.AreaCode.Trim(), StringComparison.OrdinalIgnoreCase))) { Toast.Show($"Area {a.AreaCode} already exists", error: true); return; }
+        if (await RunAsync(async () =>
+        {
+            await Phases.SaveAreaAsync(a, _areaNew, Ua.Upn);
+            await Repo.AuditAsync(Ua.Upn, _areaNew ? "AREA_ADD" : "AREA_EDIT", "area", a.AreaCode, null, $"{a.AreaName}: {string.Join(",", a.Locations)}");
+        }))
+        {
+            Toast.Show($"Area {a.AreaCode} saved ({a.Locations.Count} offices)");
+            _areaEdit = null;
+            await ReloadAsync();
+            Recompute();
+        }
+    }
+
+    private async Task DeleteArea(AreaRow a)
+    {
+        if (await RunAsync(async () =>
+        {
+            await Phases.DeleteAreaAsync(a.AreaCode);
+            await Repo.AuditAsync(Ua.Upn, "AREA_DELETE", "area", a.AreaCode, null, a.AreaName);
+        }))
+        {
+            Toast.Show($"Area {a.AreaCode} deleted (and its scope rules)");
+            await ReloadAsync();
+            Recompute();
+        }
+    }
+}

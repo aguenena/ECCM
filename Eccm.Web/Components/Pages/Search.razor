@@ -1,0 +1,58 @@
+@page "/search"
+@inject ShipmentRepository Ships
+
+<PageTitle>ECCM · Search</PageTitle>
+
+<section class="wrap">
+    <div class="head"><div><h1>Search</h1><p>“@Q” · people by name, HR id, census id, e-mail, certificate number or item (CR-000442); shipments by number</p></div></div>
+    <PageStatus Loading="Loading" Error="@Error" />
+    @if (!Loading && Error is null)
+    {
+        if (_ships.Count > 0)
+        {
+            <div class="panel"><div class="ph"><h2>Shipments</h2></div><div class="tbl"><table><tbody>
+                @foreach (var s in _ships)
+                {
+                    <tr class="click" @onclick='() => Go($"/shipments/{s.ShipmentId}")'><td class="mono"><b>@s.ShipmentNo</b></td><td>@Fmt.D(s.ShipDate)</td><td>@Fmt.Dash(s.LocationName)</td><td><span class="chip @Fmt.ShipChip(s.State)">@Fmt.ShipState(s.State)</span></td></tr>
+                }
+            </tbody></table></div></div>
+        }
+        <div class="panel"><div class="ph"><h2>People</h2><span class="crumb">@_emps.Count found</span></div><div class="tbl"><table>
+            <thead><tr><th>Status</th><th>Employee</th><th>HR id</th><th>Location</th><th>E-mail</th></tr></thead>
+            <tbody>
+                @foreach (var e in _emps)
+                {
+                    var s = Ws.StatusOf(e);
+                    <tr class="click" @onclick='() => Go($"/employees/{e.EmployeeId}")'>
+                        <td><Badge Outcome="s.Outcome" /></td><td><b>@e.Name</b>@if (!e.ActiveYN) { <div class="crumb">left</div> }</td><td class="mono">@e.HrId</td><td>@e.Where</td><td>@e.WorkEmail</td>
+                    </tr>
+                }
+                @if (_emps.Count == 0) { <tr><td colspan="5" class="empty">Nobody matches in your scope.</td></tr> }
+            </tbody>
+        </table></div></div>
+    }
+</section>
+
+@code {
+    [SupplyParameterFromQuery(Name = "q")] public string? Q { get; set; }
+    private List<EmpRow> _emps = [];
+    private List<ShipmentRow> _ships = [];
+    private string _last = "";
+
+    protected override async Task LoadAsync()
+    {
+        var q = (Q ?? "").Trim();
+        _last = q;
+        if (q.Length < 2) { _emps = []; _ships = []; return; }
+        _emps = await Repo.SearchEmployeesAsync(Ua, q);
+        _ships = (await Ships.ListAsync(Ua)).Where(s => s.ShipmentNo.Contains(q, StringComparison.OrdinalIgnoreCase)
+                                                     || (s.TrackingNo ?? "").Contains(q, StringComparison.OrdinalIgnoreCase)).Take(20).ToList();
+        if (_emps.Count == 1 && _ships.Count == 0) Go($"/employees/{_emps[0].EmployeeId}");
+        else if (_ships.Count == 1 && _emps.Count == 0) Go($"/shipments/{_ships[0].ShipmentId}");
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!Loading && (Q ?? "").Trim() != _last) await RunAsync(LoadAsync);
+    }
+}

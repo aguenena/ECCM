@@ -1,0 +1,206 @@
+@inherits LayoutComponentBase
+@implements IDisposable
+@inject Workspace Ws
+@inject ViewScope Vs
+@inject NavigationManager Nav
+@inject Toaster Toast
+@inject ShipmentRepository Ships
+
+<div class="app">
+    <aside class="side">
+        <button class="side-brand" title="ECCM home" @onclick='() => Go("/")'>
+            <img src="img/amspec.png" alt="AmSpec">
+            <span>Employee Credentials &amp; Compliance</span>
+        </button>
+        <nav class="rail" aria-label="Main">
+            <div class="grp">
+                <div class="label">Overview</div>
+                <NavBtn Href="/" Exact="true" Text="Home" Icon="home" />
+                <NavBtn Href="/verification" Text="Verification queue" Icon="approvals" Count="_pending" Title="waiting for verification" />
+                <NavBtn Href="/calendar" Text="Renewal calendar" Icon="calendar" />
+            </div>
+            @* Credential Groups / types from the catalog (active only; Credential catalog -> Active Y/N) *@
+            @foreach (var g in _nav)
+            {
+                <div class="grp">
+                    <div class="label" title="@(g.Confidential ? "Confidential group" : g.Code)">@g.Name</div>
+                    @foreach (var t in g.Types)
+                    {
+                        if (t.DocCode == "DG")
+                        {
+                            <NavBtn Href="/dg" Text="DG shippers" Icon="dg" Count="_dg" Title="people flagged DG shipper" />
+                            @* DG shipments + F 101 = feature DG_SHIPMENTS of DG credentials (Credential catalog -> DG -> Feature switch) *@
+                            @* only where the feature is switched on for DG in the selected scope - hidden otherwise, admins included *@
+                            if (Ws.ShipmentsEnabled)
+                            {
+                                <NavBtn Href="/shipments" Text="Shipments" Icon="ship" Sub="true" Count="_openShip" Alert="true" Title="open DG shipments" />
+                                <NavBtn Href="/shipments/new" Text="Checklist" Icon="checklist" Tag="F 101" Sub="true" Exact="true" />
+                            }
+                        }
+                        else if (t.DocCode == "IFIA")
+                        {
+                            <NavBtn Href="/ifia" Text="IFIA certificates" Icon="ifia" Count="_ifia" Title="people expected to hold IFIA (Applies to) or holding one" />
+                        }
+                        else
+                        {
+                            <NavBtn Href="@($"/types/{Uri.EscapeDataString(t.DocCode)}")" Text="@t.DocName" Icon="@GroupIcon(g.Code)"
+                                    Count="@_typeCounts.GetValueOrDefault(t.DocCode)" Title="current credentials (active staff)" />
+                        }
+                    }
+                </div>
+            }
+            <div class="grp">
+                <div class="label">Employees</div>
+                <NavBtn Href="/employees" Text="Employee register" Icon="people" Exact="true" />
+                <NavBtn Href="/credentials/new" Text="Add credential" Icon="add" />
+                <NavBtn Href="/me" Text="My credentials" Icon="mobile" Tag="ME" />
+            </div>
+            <div class="grp">
+                <div class="label">Compliance</div>
+                <NavBtn Href="/eligibility" Text="Eligibility check" Icon="check" />
+                <NavBtn Href="/site-requirements" Text="Site requirements" Icon="matrix" Tag="P2" />
+                <NavBtn Href="/reports" Text="Reports" Icon="reports" />
+            </div>
+            <div class="grp">
+                <div class="label">Reference</div>
+                <NavBtn Href="/catalog" Text="Credential catalog" Icon="catalog" />
+                <NavBtn Href="/privacy" Text="Privacy rules" Icon="privacy" />
+            </div>
+            @* ECCM 0.2.0: Admin only for ECCM_App_Admins (same items as LEMS / W&M); managers and grant holders who may delegate,
+               or who hold a delegation, see Delegations alone. The pages check again (AdminPolicy / own rows only). *@
+            @if (Ws.User.IsAdmin)
+            {
+                <div class="grp">
+                    <div class="label">Admin</div>
+                    <NavBtn Href="/admin" Text="Users & scope" Icon="admin" Exact="true" />
+                    <NavBtn Href="/admin/sign-ins" Text="Sign-in log" Icon="signin" />
+                    <NavBtn Href="/delegations" Text="Delegations" Icon="delegate" />
+                    <NavBtn Href="/rollout" Text="Rollout phases" Icon="matrix" />
+                    <NavBtn Href="/admin/releases" Text="Release log" Icon="release" />
+                    <NavBtn Href="/sync" Text="Sync status" Icon="sync" />
+                    <NavBtn Href="/about" Text="How it's built" Icon="arch" />
+                </div>
+            }
+            else if (CanSeeDelegations)
+            {
+                <div class="grp">
+                    <div class="label">Admin</div>
+                    <NavBtn Href="/delegations" Text="Delegations" Icon="delegate" />
+                </div>
+            }
+            <div class="grp">
+                <div class="label">Help</div>
+                @foreach (var g in EccmGuides.All)
+                {
+                    <NavBtn Href="@g.Url" Text="@g.Title" Icon="@g.Icon" Tag="PDF" External="true" Title="@($"Open the {g.Title} (PDF, Letter) in a new tab")" />
+                }
+            </div>
+        </nav>
+        <div class="side-foot" title="@(_nav.Sum(x => x.Types.Count)) active credential types · counts in the selected scope, active staff">ECCM v@(EccmInfo.Version) · @Fmt.N(_credCount) credentials · @Fmt.N(_empCount) employees</div>
+    </aside>
+    <div class="main-col">
+        <header class="top">
+            <span class="pill sample" title="Live data from AmSpecApps (schema eccm)">Live · AmSpecApps</span>
+            <div class="spacer"></div>
+            <form class="gsearch" role="search" @onsubmit="Search" @onsubmit:preventDefault="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+                <input @bind="_q" placeholder="Name, HR id, certificate #, item CR-…, shipment #" aria-label="Global search">
+            </form>
+            <label for="scope" class="label">Scope</label>
+            <ScopePicker />
+            <button class="iconbtn" type="button" title="Verification queue: @_pending waiting" @onclick='() => Go("/verification")'>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 8a6 6 0 1 1 12 0c0 7 3 8 3 8H3s3-1 3-8M10 20a2 2 0 0 0 4 0" /></svg>
+                @if (_pending > 0)
+                {
+                    <span class="cnt">@_pending</span>
+                }
+            </button>
+            <button class="themebtn" id="themeBtn" type="button" title="Switch theme">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor" /></svg><span id="themeLbl">Auto</span>
+            </button>
+            <div class="user">
+                <div class="avatar">@Ws.User.Initials</div>
+                <span>@Ws.User.Name · @Ws.User.RoleLabel</span>
+                <a class="linkbtn" href="/account/signout">Sign out</a>
+            </div>
+        </header>
+        <main>
+            <ErrorBoundary @ref="_boundary">
+                <ChildContent>@Body</ChildContent>
+                <ErrorContent Context="ex">
+                    <section class="wrap"><div class="note bad"><div><b>This page hit an error</b> @ex.GetType().Name: @ex.Message
+                        <div style="margin-top:8px"><button class="btn sm" @onclick="() => _boundary?.Recover()">Try again</button></div></div></div></section>
+                </ErrorContent>
+            </ErrorBoundary>
+            <footer class="foot">ECCM · v@(EccmInfo.Version) · AmSpecApps.eccm · data as of @(Ws.LoadedLocal.ToString("d MMM yyyy HH:mm"))</footer>
+        </main>
+    </div>
+</div>
+<div class="@("toast" + (Toast.Message is null ? "" : " show") + (Toast.IsError ? " err" : ""))" role="status" aria-live="polite">@Toast.Message</div>
+
+@code {
+    private ErrorBoundary? _boundary;
+    private string _q = "";
+    private int _pending, _dg, _ifia, _openShip, _credCount, _empCount;
+
+    /// <summary>Non-admins: managers (own team or a delegated one), a grant they may delegate (role DELEGATE, own user grant,
+    /// not itself a delegation) or one delegated to them.</summary>
+    private bool CanSeeDelegations => Ws.User.IsManager || Ws.User.Rights.Any(r => r.DelegatedFrom is not null
+                                                              || (r.CanDelegate && r.PrincipalType == "USER"
+                                                                  && string.Equals(r.Principal, Ws.User.Upn, StringComparison.OrdinalIgnoreCase)));
+    private List<Workspace.NavGroup> _nav = [];
+    private Dictionary<string, int> _typeCounts = [];
+
+    private static string GroupIcon(string groupCode) => groupCode switch
+    {
+        "PERSONAL" => "idcard", "CERT" => "ifia", "SECURITY" => "shield", "SAFETY" => "hardhat",
+        "COMPETENCY" => "tools", "FFD" => "ffd", "MEDICAL" => "medical", _ => "catalog"
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        Toast.Changed += Repaint;
+        Vs.Changed += Refresh;
+        Ws.Reloaded += Refresh;
+        await Ws.EnsureAsync();
+        await Counts();
+    }
+
+    private async Task Counts()
+    {
+        if (Ws.Error is not null) return;
+        _nav = Ws.NavGroups();
+        _typeCounts = Ws.Current.Where(c => c.EmployeeActiveYN).GroupBy(c => c.DocCode).ToDictionary(g => g.Key, g => g.Count());
+        _pending = Ws.Current.Count(c => !c.ApprovedYN && (!c.FromSharePoint || c.ExpiresOn is null || c.ExpiresOn >= Ws.Today));
+        _dg = Ws.Employees.Count(e => e.ActiveYN && Ws.InProgramme("DG", e));
+        _ifia = Ws.Employees.Count(e => e.ActiveYN && Ws.InProgramme("IFIA", e));
+        _credCount = Ws.Current.Count(c => c.EmployeeActiveYN);
+        _empCount = Ws.Employees.Count(e => e.ActiveYN);
+        if (Ws.ShipmentsEnabled)
+        {
+            try { _openShip = (await Ships.ListAsync(Ws.User)).Count(s => s.IsOpen && Vs.Includes(s.GeoRegion, s.CountryCode, s.LocationCode)); }
+            catch { _openShip = 0; }
+        }
+        else _openShip = 0;
+    }
+
+    private void Repaint() => InvokeAsync(StateHasChanged);
+
+    private void Refresh() => InvokeAsync(async () => { await Counts(); StateHasChanged(); });
+
+    private void Search()
+    {
+        var q = _q.Trim();
+        if (q.Length == 0) return;
+        Nav.NavigateTo($"/search?q={Uri.EscapeDataString(q)}");
+    }
+
+    private void Go(string url) => Nav.NavigateTo(url);
+
+    public void Dispose()
+    {
+        Toast.Changed -= Repaint;
+        Vs.Changed -= Refresh;
+        Ws.Reloaded -= Refresh;
+    }
+}

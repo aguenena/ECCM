@@ -1,0 +1,102 @@
+@page "/privacy"
+@inject AdminRepository Admin
+
+<PageTitle>ECCM · Privacy rules</PageTitle>
+
+<section class="wrap">
+    <div class="head"><div><h1>Privacy rules by country</h1><p>Read at every capture: what may be stored, which notice applies, how long it's kept · DRAFT until Legal / DPO confirm</p></div></div>
+    <PageStatus Loading="Loading" Error="@Error" />
+
+    @if (!Loading && Error is null)
+    {
+        <div class="panel"><div class="tbl"><table>
+            <thead><tr><th>Country / region</th><th>Law</th><th>Health data (C4)</th><th>ID numbers / images (C3)</th><th class="r">Retention</th><th class="r">Request deadline</th><th>Transfer</th><th>Status</th>@if (Ua.IsAdmin) { <th></th> }</tr></thead>
+            <tbody>
+                @foreach (var p in _rules)
+                {
+                    if (_edit?.RuleId == p.RuleId && _edit is not null)
+                    {
+                        <tr>
+                            <td><input class="cell" @bind="_edit.RegionName"><input class="cell mono" placeholder="USA,PRI" @bind="_edit.CountryCodes"></td>
+                            <td><input class="cell" @bind="_edit.Law"></td>
+                            <td><input class="cell" @bind="_edit.HealthC4"></td>
+                            <td><input class="cell" @bind="_edit.IdC3"><label class="crumb"><input type="checkbox" @bind="_edit.C3ImagesAllowedYN"> C3 images allowed</label></td>
+                            <td class="r"><input class="cell" @bind="_edit.Retention"></td>
+                            <td class="r"><input class="cell" @bind="_edit.RequestDeadline"></td>
+                            <td><input class="cell" @bind="_edit.Transfer"></td>
+                            <td><select class="cell" @bind="_edit.RuleStatus"><option>DRAFT</option><option>CONFIRMED</option></select></td>
+                            <td><div class="btns" style="flex-wrap:nowrap"><button class="btn sm primary" @onclick="Save">Save</button><button class="btn sm ghost" @onclick="() => _edit = null">Cancel</button></div></td>
+                        </tr>
+                    }
+                    else
+                    {
+                        <tr>
+                            <td><b>@p.RegionName</b><div class="crumb mono">@Fmt.Dash(p.CountryCodes)</div></td>
+                            <td class="wrapt">@p.Law</td><td>@p.HealthC4</td>
+                            <td><span>@p.IdC3</span>@if (!p.C3ImagesAllowedYN) { <div class="crumb">images hidden</div> }</td>
+                            <td class="r">@p.Retention</td><td class="num r">@p.RequestDeadline</td><td>@p.Transfer</td>
+                            <td><span class="chip @(p.RuleStatus == "CONFIRMED" ? "ok" : "warn")">@p.RuleStatus.ToLowerInvariant()</span>@if (p.ConfirmedBy is not null) { <div class="crumb">@p.ConfirmedBy · @Fmt.D(p.ConfirmedOn)</div> }</td>
+                            @if (Ua.IsAdmin) { <td><button class="btn sm ghost" @onclick="() => Edit(p)">Edit</button></td> }
+                        </tr>
+                    }
+                }
+                @if (_rules.Count == 0) { <tr><td colspan="9" class="empty">No rules yet - run sql\05_eccm_app_schema.sql.</td></tr> }
+            </tbody>
+        </table></div></div>
+
+        <div class="panel"><div class="ph"><h2>File retention (eccm.cfg_retention_policy)</h2><span class="chip @(Ws.Cfg.GetValueOrDefault("PURGE_ENABLED_YN") == "1" ? "bad" : "neutral")">purge @(Ws.Cfg.GetValueOrDefault("PURGE_ENABLED_YN") == "1" ? "enabled" : "off")</span></div><div class="tbl"><table>
+            <thead><tr><th>Applies to</th><th class="r">Cold after</th><th class="r">Archive after</th><th class="r">Purge after superseded / expired</th><th class="r">Purge after leaving</th><th>Basis</th><th>Status</th></tr></thead>
+            <tbody>
+                @foreach (var r in _retention)
+                {
+                    <tr><td>@(r.DocCode ?? "All types") · @(r.CountryCode ?? "all countries")</td><td class="num r">@Days(r.ColdAfterDays)</td><td class="num r">@Days(r.ArchiveAfterDays)</td>
+                        <td class="num r">@Days(r.PurgeAfterDaysNoncurrent)</td><td class="num r">@Days(r.PurgeAfterDaysLeaving)</td><td class="wrapt">@r.LegalBasis</td>
+                        <td><span class="chip @(r.PolicyStatus == "APPROVED" ? "ok" : "warn")">@r.PolicyStatus.ToLowerInvariant()</span></td></tr>
+                }
+            </tbody>
+        </table></div><div class="strip"><span>Current files always stay Hot · legal hold blocks archive and purge · the loader purges only APPROVED rows with cfg PURGE_ENABLED_YN = 1</span></div></div>
+
+        <div class="grid3">
+            <div class="typecard"><span class="code">C1–C2</span><div class="sub">Directory and credential facts: name, HR id, type, issuer, dates, status</div></div>
+            <div class="typecard"><span class="code">C3</span><div class="sub">ID / TWIC / licence numbers and card images: only where required, masked, view logged</div></div>
+            <div class="typecard"><span class="code">C4</span><div class="sub">Health and background: outcome and date only, never in report detail</div></div>
+        </div>
+    }
+</section>
+
+@code {
+    private List<PrivacyRule> _rules = [];
+    private List<RetentionPolicy> _retention = [];
+    private PrivacyRule? _edit;
+
+    protected override async Task LoadAsync()
+    {
+        try { _rules = await Repo.PrivacyRulesAsync(); } catch (Microsoft.Data.SqlClient.SqlException ex) when (ex.Number == 208) { _rules = []; }
+        _retention = await Repo.RetentionPoliciesAsync();
+    }
+
+    private static string Days(int? d) => d is null ? "never" : d >= 365 && d % 365 == 0 ? $"{d / 365} y" : $"{d} d";
+
+    private void Edit(PrivacyRule p) => _edit = new PrivacyRule
+    {
+        RuleId = p.RuleId, RegionName = p.RegionName, CountryCodes = p.CountryCodes, Law = p.Law, HealthC4 = p.HealthC4, IdC3 = p.IdC3,
+        C3ImagesAllowedYN = p.C3ImagesAllowedYN, Retention = p.Retention, RequestDeadline = p.RequestDeadline, Transfer = p.Transfer,
+        NoticeVersion = p.NoticeVersion, RuleStatus = p.RuleStatus, SortOrder = p.SortOrder
+    };
+
+    private async Task Save()
+    {
+        if (_edit is null) return;
+        var e = _edit;
+        if (await RunAsync(async () =>
+        {
+            await Admin.SavePrivacyRuleAsync(e, Ua.Upn);
+            await Repo.AuditAsync(Ua.Upn, "PRIVACY_EDIT", "privacy_rule", e.RuleId.ToString(), null, $"{e.RegionName} {e.RuleStatus}");
+        }))
+        {
+            Toast.Show($"{e.RegionName} saved");
+            _edit = null;
+            await LoadAsync();
+        }
+    }
+}

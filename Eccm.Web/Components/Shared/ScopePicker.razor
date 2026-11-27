@@ -1,0 +1,297 @@
+@* Scope selector (top bar), like the LEMS one: a button that opens the user's places with a type-to-filter box.
+   Empty box: a tree Geo region > Country > Region (GC, NE…) > Location; ▸ / → open a branch, ← closes it.
+   Typing: every word must match a place's name, code or any of its parents ("usa hou", "gc", "110"); results are
+   grouped by level. ↑ / ↓ move, Enter picks, Esc closes. Any level can be picked, not only locations. *@
+@implements IDisposable
+@inject Workspace Ws
+@inject ViewScope Vs
+
+<div class="scopepick">
+    <button id="scope" type="button" class="scopebtn" @onclick="Toggle" aria-haspopup="listbox" aria-expanded="@(_open ? "true" : "false")" title="@Vs.Path">
+        @if (!Vs.IsAll)
+        {
+            <span class="sp-lvl">@LevelWord(Vs.Level)</span>
+        }
+        <span class="sp-cur">@(Vs.IsAll ? ViewScope.AllLabel : CurrentName())</span>
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+    </button>
+    @if (_open)
+    {
+        <div class="sp-backdrop" @onclick="Close"></div>
+        <div class="sp-pop" role="listbox" aria-label="Scope">
+            <input @ref="_input" class="sp-q" @bind="_q" @bind:event="oninput" @bind:after="Filtered" @onkeydown="Key"
+                   placeholder="Type a region, country, office or code…" aria-label="Filter places" autocomplete="off" />
+            <div class="sp-list">
+                @{ var rows = Rows(); string? grp = null; }
+                @for (var i = 0; i < rows.Count; i++)
+                {
+                    var r = rows[i];
+                    var idx = i;
+                    if (r.Group is not null && r.Group != grp)
+                    {
+                        grp = r.Group;
+                        <div class="sp-grp">@grp</div>
+                    }
+                    var n = r.Node;
+                    var isOn = (n?.Value ?? "") == Vs.Value;
+                    <div class="sp-row @(idx == _hi ? "hi" : null) @(isOn ? "on" : null)" style="@(Searching ? null : $"padding-left:{8 + (n?.Depth ?? 0) * 16}px")">
+                        @if (!Searching)
+                        {
+                            if (n is not null && HasKids(n))
+                            {
+                                <button type="button" class="sp-tw" tabindex="-1" aria-label="@(IsOpen(n) ? "Collapse" : "Expand") @n.Name" @onclick="() => Twist(n)">
+                                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="@(IsOpen(n) ? "open" : null)"><path d="m9 6 6 6-6 6" /></svg>
+                                </button>
+                            }
+                            else
+                            {
+                                <span class="sp-tw none"></span>
+                            }
+                        }
+                        <button type="button" class="sp-it" role="option" aria-selected="@(isOn ? "true" : "false")" @onclick="() => Pick(n)">
+                            @if (n is null)
+                            {
+                                <span class="sp-name">@ViewScope.AllLabel</span>
+                                <span class="sp-n" title="active employees">@(Fmt.N(Tree.Where(x => x.Level == "GEO").Sum(x => x.People)))</span>
+                            }
+                            else
+                            {
+                                <span class="sp-name">
+                                    @Highlight(n.Name)
+                                    @if (n.Level != "GEO")
+                                    {
+                                        <span class="sp-code">@Highlight(n.Code)</span>
+                                    }
+                                    @if (n.Tag is not null)
+                                    {
+                                        <span class="sp-tag">@n.Tag</span>
+                                    }
+                                </span>
+                                @if (Searching && n.Parent is not null)
+                                {
+                                    <span class="sp-path">@ParentPath(n)</span>
+                                }
+                                <span class="sp-n" title="active employees">@Fmt.N(n.People)</span>
+                            }
+                        </button>
+                    </div>
+                }
+                @if (rows.Count == 0)
+                {
+                    <div class="sp-none">No place matches “@_q”.</div>
+                }
+                @if (_capped)
+                {
+                    <div class="sp-none">First @Cap matches shown, keep typing to narrow.</div>
+                }
+            </div>
+            <div class="sp-foot">
+                <span>@Summary</span>
+                <span>↑↓ move · @(Searching ? "" : "→ ← open / close · ")Enter pick · Esc close</span>
+            </div>
+        </div>
+    }
+</div>
+
+@code {
+    private sealed record Row(Workspace.ScopeNode? Node, string? Group);
+
+    private const int Cap = 150;
+    private static readonly string[] Levels = ["GEO", "COUNTRY", "REGION", "LOCATION"];
+
+    private bool _open, _focus, _capped;
+    private string? _q;
+    private int _hi;
+    private ElementReference _input;
+    private readonly HashSet<string> _expanded = [];
+    private IReadOnlyList<Workspace.ScopeNode> _tree = [];
+    private ILookup<string?, Workspace.ScopeNode> _kids = Array.Empty<Workspace.ScopeNode>().ToLookup(n => n.Parent);
+    private Dictionary<string, Workspace.ScopeNode> _byValue = [];
+
+    private IReadOnlyList<Workspace.ScopeNode> Tree
+    {
+        get
+        {
+            var t = Ws.ScopeTree();
+            if (!ReferenceEquals(t, _tree))
+            {
+                _tree = t;
+                _kids = t.ToLookup(n => n.Parent);
+                _byValue = t.GroupBy(n => n.Value).ToDictionary(g => g.Key, g => g.First());
+            }
+            return _tree;
+        }
+    }
+
+    private string[] Words => (_q ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    private bool Searching => Words.Length > 0;
+
+    private string CurrentName()
+    {
+        _ = Tree;                                   // builds the value index
+        return _byValue.GetValueOrDefault(Vs.Value) is { } n ? (n.Level == "GEO" ? n.Name : $"{n.Name} ({n.Code})") : Vs.Label;
+    }
+
+    private static string LevelWord(string level) => level switch
+    {
+        "GEO" => "Geo", "COUNTRY" => "Country", "REGION" => "Region", "LOCATION" => "Office", _ => ""
+    };
+
+    private static string GroupTitle(string level) => level switch
+    {
+        "GEO" => "Geo regions", "COUNTRY" => "Countries", "REGION" => "Regions", _ => "Locations"
+    };
+
+    private string Summary
+    {
+        get
+        {
+            var t = Tree;
+            string C(string l) => Fmt.N(t.Count(n => n.Level == l));
+            return $"{C("GEO")} geo · {C("COUNTRY")} countries · {C("REGION")} regions · {C("LOCATION")} offices";
+        }
+    }
+
+    private bool HasKids(Workspace.ScopeNode n) => _kids[n.Value].Any();
+    private bool IsOpen(Workspace.ScopeNode n) => _expanded.Contains(n.Value);
+
+    private List<Row> Rows()
+    {
+        var tree = Tree;
+        _capped = false;
+        var words = Words;
+        if (words.Length == 0)
+        {
+            // tree: "All" + every node whose parents are all open
+            var rows = new List<Row> { new(null, null) };
+            Walk(null);
+            return rows;
+
+            void Walk(string? parent)
+            {
+                foreach (var n in _kids[parent])
+                {
+                    rows.Add(new(n, null));
+                    if (_expanded.Contains(n.Value)) Walk(n.Value);
+                }
+            }
+        }
+
+        // search: every word in the name, code, tag or a parent; own-name matches first, then name
+        var hits = tree.Where(n => words.All(w => n.SearchText.Contains(w, StringComparison.OrdinalIgnoreCase)))
+                       .OrderBy(n => Array.IndexOf(Levels, n.Level))
+                       .ThenBy(n => words.Any(w => n.Name.StartsWith(w, StringComparison.OrdinalIgnoreCase) || n.Code.StartsWith(w, StringComparison.OrdinalIgnoreCase)) ? 0
+                                  : words.Any(w => n.Name.Contains(w, StringComparison.OrdinalIgnoreCase) || n.Code.Contains(w, StringComparison.OrdinalIgnoreCase)) ? 1 : 2)
+                       .ThenBy(n => n.Name)
+                       .ToList();
+        if (hits.Count > Cap) { hits = hits.Take(Cap).ToList(); _capped = true; }
+        return hits.Select(n => new Row(n, GroupTitle(n.Level))).ToList();
+    }
+
+    private string ParentPath(Workspace.ScopeNode n)
+    {
+        var i = n.Path.LastIndexOf(" › ", StringComparison.Ordinal);
+        return i < 0 ? "" : n.Path[..i];
+    }
+
+    /// <summary>Marks every typed word inside the text.</summary>
+    private RenderFragment Highlight(string text) => b =>
+    {
+        var marks = new bool[text.Length];
+        foreach (var w in Words)
+            for (var at = text.IndexOf(w, StringComparison.OrdinalIgnoreCase); at >= 0; at = text.IndexOf(w, at + w.Length, StringComparison.OrdinalIgnoreCase))
+                for (var k = at; k < at + w.Length; k++) marks[k] = true;
+        var seq = 0;
+        var i = 0;
+        while (i < text.Length)
+        {
+            var j = i;
+            while (j < text.Length && marks[j] == marks[i]) j++;
+            if (marks[i]) { b.OpenElement(seq++, "mark"); b.AddContent(seq++, text[i..j]); b.CloseElement(); }
+            else b.AddContent(seq++, text[i..j]);
+            i = j;
+        }
+    };
+
+    private void Toggle()
+    {
+        if (_open) { Close(); return; }
+        _open = true; _q = null; _focus = true; _capped = false;
+        var tree = Tree;
+        _expanded.Clear();
+        if (tree.Count <= 40)
+            foreach (var n in tree) _expanded.Add(n.Value);           // small scope (one office manager, one region): open all
+        else
+        {
+            // open single-child chains from the top (one geo -> its country) and the path to the current pick
+            IEnumerable<Workspace.ScopeNode> level = _kids[null];
+            while (level.Count() == 1) { var only = level.First(); _expanded.Add(only.Value); level = _kids[only.Value]; }
+            for (var p = _byValue.GetValueOrDefault(Vs.Value)?.Parent; p is not null; p = _byValue.GetValueOrDefault(p)?.Parent)
+                _expanded.Add(p);
+        }
+        _hi = Math.Max(0, Rows().FindIndex(r => (r.Node?.Value ?? "") == Vs.Value));
+    }
+
+    private void Close() { _open = false; _q = null; }
+
+    private void Filtered() => _hi = 0;
+
+    private void Twist(Workspace.ScopeNode n)
+    {
+        if (!_expanded.Remove(n.Value)) _expanded.Add(n.Value);
+        _hi = Math.Max(0, Rows().FindIndex(r => r.Node?.Value == n.Value));
+        _focus = true;
+    }
+
+    private void Pick(Workspace.ScopeNode? n)
+    {
+        Close();
+        if (n is null) { Vs.Set("", ViewScope.AllLabel); return; }
+        Vs.Set(n.Value, n.Label, n.Level == "REGION" ? Ws.RegionLocations(n.Code) : null, n.Path);
+    }
+
+    private void Key(KeyboardEventArgs e)
+    {
+        var rows = Rows();
+        var n = rows.Count;
+        var cur = n == 0 ? null : rows[Math.Clamp(_hi, 0, n - 1)].Node;
+        switch (e.Key)
+        {
+            case "ArrowDown": if (n > 0) _hi = (_hi + 1) % n; break;
+            case "ArrowUp": if (n > 0) _hi = (_hi - 1 + n) % n; break;
+            case "Enter": if (n > 0) Pick(cur); break;
+            case "Escape": Close(); break;
+            case "ArrowRight" when !Searching && cur is not null && HasKids(cur):
+                if (!IsOpen(cur)) _expanded.Add(cur.Value);
+                else _hi = Math.Min(_hi + 1, Rows().Count - 1);                 // already open: step into its first child
+                break;
+            case "ArrowLeft" when !Searching && cur is not null:
+                if (IsOpen(cur)) _expanded.Remove(cur.Value);
+                else if (cur.Parent is not null) _hi = Math.Max(0, rows.FindIndex(r => r.Node?.Value == cur.Parent));   // go to parent
+                break;
+        }
+    }
+
+    protected override void OnInitialized()
+    {
+        Vs.Changed += Repaint;
+        Ws.Reloaded += Repaint;
+    }
+
+    private void Repaint() => _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose()
+    {
+        Vs.Changed -= Repaint;
+        Ws.Reloaded -= Repaint;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_focus && _open)
+        {
+            _focus = false;
+            try { await _input.FocusAsync(); } catch { }
+        }
+    }
+}

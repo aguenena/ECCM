@@ -1,0 +1,15 @@
+@* Item number of a credential (same as the Verification queue and the audit log): CR-000442 *@
+@if (Cred is null)
+{
+    <span>—</span>
+}
+else
+{
+    <span class="mono" style="white-space:nowrap">CR-@Cred.CredentialId.ToString("000000")</span>
+}
+
+@code {
+    [Parameter] public CredRow? Cred { get; set; }
+    /// <summary>Kept for existing callers; the item is always just the CR number.</summary>
+    [Parameter] public bool Compact { get; set; }
+}

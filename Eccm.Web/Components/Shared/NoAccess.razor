@@ -1,0 +1,26 @@
+@inject AuthenticationStateProvider Auth
+@inject Eccm.Web.Services.SignInLog SignIns
+@inject Microsoft.AspNetCore.Http.IHttpContextAccessor HttpAccess
+
+<section class="wrap">
+    <div class="head"><div><h1>No access to ECCM</h1><p>ECCM is open to members of the Entra security group <span class="mono">ECCM_App_Access</span> (administrators: <span class="mono">ECCM_App_Admins</span>).</p></div></div>
+    <div class="note info">
+        <div>
+            <b>Signed in as</b> @_upn.
+            Ask the ECCM administrator to add you to <span class="mono">ECCM_App_Access</span> and to give you a data scope (location, country or region) under Users &amp; scope.
+            <div style="margin-top:8px"><a class="btn primary" href="/me">Go to my credentials</a> <span class="crumb">see your own certificates and upload new ones</span></div>
+            <div class="crumb" style="margin-top:6px"><a href="/account/signout">Sign out</a> · <a href="/account/signin">Sign in with another account</a></div>
+        </div>
+    </div>
+</section>
+
+@code {
+    private string _upn = "";
+    protected override async Task OnInitializedAsync()
+    {
+        var s = await Auth.GetAuthenticationStateAsync();
+        _upn = s.User.Identity?.IsAuthenticated == true ? s.User.Upn() : "not signed in";
+        if (s.User.Identity?.IsAuthenticated == true)
+            await SignIns.NoAccessOnceAsync(HttpAccess.HttpContext, s.User);      // Admin > Sign-in log (once per hour)
+    }
+}

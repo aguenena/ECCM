@@ -1,0 +1,29 @@
+@* Expiry text (mockup expTxt): none on file / expired n d ago / expires today / in n d *@
+@if (Days is null)
+{
+    <span class="due over">@(NoExpiry ? "no expiry" : "none on file")</span>
+}
+else if (Days < 0)
+{
+    <span class="due over" title="@Fmt.D(On)">expired @(-Days) d ago</span>
+}
+else if (Days == 0)
+{
+    <span class="due soon" title="@Fmt.D(On)">expires today</span>
+}
+else if (Days <= Window)
+{
+    <span class="due soon" title="@Fmt.D(On)">in @Days d</span>
+}
+else
+{
+    <span class="due cur" title="@Fmt.D(On)">in @Days d</span>
+}
+
+@code {
+    [Parameter] public int? Days { get; set; }
+    [Parameter] public DateTime? On { get; set; }
+    [Parameter] public int Window { get; set; } = 90;
+    /// <summary>Show "no expiry" instead of "none on file" when a credential is held but has no expiry date.</summary>
+    [Parameter] public bool NoExpiry { get; set; }
+}

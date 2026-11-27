@@ -1,0 +1,85 @@
+@page "/employees"
+
+<PageTitle>ECCM · Employee register</PageTitle>
+
+<section class="wrap">
+    <div class="head">
+        <div><h1>Employee register</h1><p>Read from HR, never typed in: MDM hr.dat_employees (census) for US, Canada, Puerto Rico, USVI; SharePoint directory roster for other people</p></div>
+        <div class="btns">
+            <a class="btn" href="/export/employees.csv?scope=@Uri.EscapeDataString(Vs.Value)" target="_blank">Export</a>
+            <button class="btn" @onclick='() => Go("/sync")'>Sync status</button>
+        </div>
+    </div>
+    <PageStatus Loading="Loading" Error="@Error" />
+
+    @if (!Loading && Error is null)
+    {
+        var people = Ws.People(_leavers);
+        var inProg = people.Where(p => p.Outcome is not null).ToList();
+        <div class="grid3">
+            <button class="typecard @(_status == Outcome.Dnu ? "on" : "")" @onclick="() => _status = _status == Outcome.Dnu ? null : Outcome.Dnu"><div class="top-row"><Badge Outcome="Outcome.Dnu" /><span class="crumb">in DG or IFIA</span></div><div class="big num">@(inProg.Count(p => p.Outcome == Outcome.Dnu))</div></button>
+            <button class="typecard @(_status == Outcome.Rst ? "on" : "")" @onclick="() => _status = _status == Outcome.Rst ? null : Outcome.Rst"><div class="top-row"><Badge Outcome="Outcome.Rst" /><span class="crumb">expiring or unverified</span></div><div class="big num">@(inProg.Count(p => p.Outcome == Outcome.Rst))</div></button>
+            <button class="typecard @(_status == Outcome.Ok ? "on" : "")" @onclick="() => _status = _status == Outcome.Ok ? null : Outcome.Ok"><div class="top-row"><Badge Outcome="Outcome.Ok" /><span class="crumb">all programme credentials valid</span></div><div class="big num">@(inProg.Count(p => p.Outcome == Outcome.Ok))</div></button>
+        </div>
+        <div class="panel">
+            <div class="pb"><div class="filters">
+                <div class="field" style="flex:1 1 220px"><label class="label" for="pq">Search</label><input id="pq" @bind="_q" @bind:event="oninput" placeholder="Name, HR id, e-mail, location, item (CR-000442)"></div>
+                <div class="field"><label class="label" for="pprog">Programme</label>
+                    <select id="pprog" @bind="_prog"><option value="">Any</option><option value="DG">@(Ws.Members.Name("DG"))</option><option value="IFIA">IFIA</option><option value="NONE">Neither</option></select></div>
+                <div class="field"><label class="label" for="pfn">Function</label>
+                    <select id="pfn" @bind="_fn"><option value="">Any</option>@foreach (var f in people.Where(p => !string.IsNullOrWhiteSpace(p.Emp.FunctionCode)).GroupBy(p => p.Emp.FunctionCode!.Trim().ToUpperInvariant()).OrderByDescending(g => g.Count())) { <option value="@f.Key">@($"{f.Key} ({f.Count()})")</option> }</select></div>
+                <div class="field"><label class="label" for="psrc">Source</label>
+                    <select id="psrc" @bind="_src"><option value="">Any</option><option value="MDM">MDM</option><option value="Directory">Directory</option></select></div>
+                <div class="field"><label class="label">&nbsp;</label><label class="crumb"><input type="checkbox" @bind="_leavers" /> include leavers</label></div>
+                <button class="btn ghost" type="button" @onclick='() => { _q = ""; _prog = ""; _src = ""; _fn = ""; _status = null; _leavers = false; }'>Clear</button>
+            </div></div>
+            @{
+                var q = _q.Trim();
+                var item = Fmt.ItemId(q);
+                var list = people.Where(p => (_status is null || p.Outcome == _status)
+                                             && (_prog == "" || (_prog == "NONE" ? p.Outcome is null : Ws.InProgramme(_prog, p.Emp)))
+                                             && (_src == "" || p.Emp.SourceLabel == _src)
+                                             && (_fn == "" || string.Equals(p.Emp.FunctionCode?.Trim(), _fn, StringComparison.OrdinalIgnoreCase))
+                                             && (q.Length == 0 || (item is int id ? Ws.CurrentOf(p.Emp.EmployeeId).Any(c => c.CredentialId == id)
+                                                                         : $"{p.Emp.Name} {p.Emp.HrId} {p.Emp.MdmEmployeeId} {p.Emp.WorkEmail} {p.Emp.Where} {p.Emp.JobTitle}".Contains(q, StringComparison.OrdinalIgnoreCase))))
+                                 .OrderBy(p => p.Outcome ?? (Outcome)9).ThenBy(p => p.NextDays ?? 99999).ThenBy(p => p.Emp.Name).ToList();
+            }
+            <div class="tbl"><table>
+                <thead><tr><th>Status</th><th>Employee</th><th>HR id</th><th class="hide-sm">Location</th><th>Programmes</th><th>Next expiry</th><th class="hide-sm">Source</th></tr></thead>
+                <tbody>
+                    @foreach (var p in list.Take(_show))
+                    {
+                        <tr class="click" tabindex="0" @onclick='() => Go($"/employees/{p.Emp.EmployeeId}")'>
+                            <td><Badge Outcome="p.Outcome" />@if (p.Reason.Length > 0) { <div class="reason @(p.Outcome == Outcome.Dnu ? "bad" : "")">@p.Reason</div> }</td>
+                            <td><b>@p.Emp.Name</b>@if (!string.IsNullOrWhiteSpace(p.Emp.JobTitle) || !string.IsNullOrWhiteSpace(p.Emp.FunctionCode)) { <div class="crumb">@(string.Join(" · ", new[] { p.Emp.JobTitle, p.Emp.FunctionCode }.Where(x => !string.IsNullOrWhiteSpace(x))))</div> }@if (!p.Emp.ActiveYN) { <div class="crumb">Left @Fmt.D(p.Emp.TerminationDate)</div> }</td>
+                            <td class="mono">@p.Emp.HrId</td>
+                            <td class="hide-sm">@p.Emp.Where<div class="crumb">@(p.Emp.CountryCode + (p.Emp.StateCode is null ? "" : " · " + p.Emp.StateCode))</div></td>
+                            <td>
+                                @foreach (var prog in Ws.ProgrammesOf(p.Emp)) { <span class="chip neutral" style="margin-right:4px" title="@(Ws.Members.Why(prog, p.Emp, Ws.CurrentOf(p.Emp.EmployeeId)))">@prog</span> }
+                            </td>
+                            <td><Due Days="p.NextDays" />@if (p.NextWhat is not null) { <div class="crumb">@p.NextWhat</div> }</td>
+                            <td class="hide-sm"><span class="src" title="@p.Emp.MatchStatus">@p.Emp.SourceLabel</span></td>
+                        </tr>
+                    }
+                    @if (list.Count == 0) { <tr><td colspan="7" class="empty">No employees match these filters.</td></tr> }
+                    else if (list.Count > _show) { <tr><td colspan="7"><button class="btn sm ghost" @onclick="() => _show += 200">Show more (@(list.Count - _show) left)</button></td></tr> }
+                </tbody>
+            </table></div>
+            <div class="strip"><span>Showing <b>@(Math.Min(_show, list.Count))</b> of <b>@list.Count</b></span><span>@(people.Count(p => p.Emp.InMdm)) matched to MDM · @(people.Count(p => !p.Emp.InMdm)) directory only (no census record)</span></div>
+        </div>
+    }
+</section>
+
+@code {
+    [SupplyParameterFromQuery(Name = "src")] public string? SrcQuery { get; set; }
+    private string _q = "", _prog = "", _src = "", _fn = "";
+    private bool _leavers;
+    private Outcome? _status;
+    private int _show = 200;
+
+    protected override Task LoadAsync()
+    {
+        if (SrcQuery is "MDM" or "Directory") _src = SrcQuery;
+        return Task.CompletedTask;
+    }
+}

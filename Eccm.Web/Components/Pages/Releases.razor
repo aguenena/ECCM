@@ -1,0 +1,79 @@
+@page "/admin/releases"
+@attribute [Authorize(Policy = EccmRoles.AdminPolicy)]
+@inject AdminLogRepository Logs
+
+<PageTitle>ECCM · Release log</PageTitle>
+
+<section class="wrap">
+    <div class="head">
+        <div><h1>Release log</h1><p>What changed in each version of ECCM: type, area, details, SQL script and source files. Times in UTC. Admins only. This copy: v@(EccmInfo.Version)@(EccmInfo.Commit is null ? " · local run" : " · commit " + EccmInfo.Commit).</p></div>
+    </div>
+    <PageStatus Loading="Loading" Error="@Error" />
+
+    @if (!Loading && Error is null)
+    {
+        if (_versions is null)
+        {
+            <div class="note info"><div><b>Release log not set up</b> Run <span class="mono">sql\app\11_eccm_admin_help.sql</span> in AmSpecApps.</div></div>
+        }
+        else
+        {
+            var types = _versions.SelectMany(r => r.Changes).Select(c => c.ChangeType).Distinct().OrderBy(t => t).ToList();
+            <div class="panel"><div class="pb filters">
+                <div class="field"><label class="label">Type</label>
+                    <select @bind="_type"><option value="">All</option>@foreach (var t in types) { <option value="@t">@t</option> }</select></div>
+                <div class="field" style="min-width:280px"><label class="label">Search</label><input @bind="_q" @bind:event="oninput" placeholder="Area, title or details"></div>
+            </div></div>
+
+            @foreach (var r in _versions)
+            {
+                var rows = r.Changes.Where(c => (_type == "" || c.ChangeType == _type)
+                        && (string.IsNullOrWhiteSpace(_q) || $"{c.Area} {c.Title} {c.Details} {c.SourceRef}".Contains(_q.Trim(), StringComparison.OrdinalIgnoreCase))).ToList();
+                <div class="panel">
+                    <div class="ph">
+                        <h2>@(r.Status == "Open" ? "Unreleased" : "v" + r.Version)
+                            <span class="chip @(r.Status == "Released" ? "ok" : r.Status == "Prepared" ? "warn" : "neutral")" style="margin-left:6px">@r.Status</span></h2>
+                        <span class="crumb">
+                            @if (r.ReleasedOn is not null) { <text>released @Fmt.Dt(r.ReleasedOn)</text> }
+                            else if (r.PreparedOn is not null) { <text>prepared @Fmt.Dt(r.PreparedOn) · not yet deployed</text> }
+                            else { <text>not yet released</text> }
+                            @if (r.GitTag is not null) { <text> · tag @r.GitTag</text> }
+                            @if (r.GitCommit is not null) { <text> · @r.GitCommit</text> }
+                            · @rows.Count of @r.Changes.Count change(s)
+                        </span>
+                    </div>
+                    @if (!string.IsNullOrWhiteSpace(r.Notes)) { <div class="pb"><span class="crumb">@r.Notes</span></div> }
+                    <div class="tbl"><table>
+                        <thead><tr><th>When (UTC)</th><th>Type</th><th>Area</th><th>Change</th><th>SQL</th></tr></thead>
+                        <tbody>
+                            @foreach (var c in rows)
+                            {
+                                <tr><td class="num" style="white-space:nowrap">@Fmt.Dt(c.ChangedOn)</td>
+                                    <td><span class="chip @TypeCss(c.ChangeType)">@c.ChangeType</span></td>
+                                    <td>@c.Area</td>
+                                    <td class="wrapt"><b>@c.Title</b>
+                                        @if (!string.IsNullOrWhiteSpace(c.Details)) { <div class="crumb">@c.Details</div> }
+                                        @if (!string.IsNullOrWhiteSpace(c.SourceRef)) { <div class="crumb mono">@c.SourceRef</div> }</td>
+                                    <td class="mono">@Fmt.Dash(c.DbScript)</td></tr>
+                            }
+                            @if (rows.Count == 0) { <tr><td colspan="5" class="empty">No changes match.</td></tr> }
+                        </tbody>
+                    </table></div>
+                </div>
+            }
+            @if (_versions.Count == 0) { <p class="empty">No releases recorded yet.</p> }
+        }
+    }
+</section>
+
+@code {
+    private List<ReleaseRow>? _versions;
+    private string _type = "", _q = "";
+
+    private static string TypeCss(string t) => t switch
+    {
+        "New feature" => "ok", "Fix" => "warn", "Security" => "bad", "Data" => "info", _ => "neutral"
+    };
+
+    protected override async Task LoadAsync() => _versions = await Logs.ReleasesAsync();
+}

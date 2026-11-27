@@ -1,0 +1,169 @@
+@page "/verification"
+
+<PageTitle>ECCM · Verification queue</PageTitle>
+
+<section class="wrap">
+    <div class="head"><div><h1>Verification queue</h1><p>New credentials waiting for a second person. Approved records become read-only; renewals are new records, the old one is kept as history.</p></div></div>
+    <PageStatus Loading="Loading" Error="@Error" />
+
+    @if (!Loading)
+    {
+        <div class="panel">
+            <div class="tabs">
+                <button class="@(_tab == "mine" ? "on" : "")" @onclick='() => _tab = "mine"'>For me <span class="n">@Rows("mine").Count</span></button>
+                <button class="@(_tab == "all" ? "on" : "")" @onclick='() => _tab = "all"'>All waiting <span class="n">@Rows("all").Count</span></button>
+                <button class="@(_tab == "sp" ? "on" : "")" @onclick='() => _tab = "sp"'>SharePoint (PowerApp) <span class="n">@Rows("sp").Count</span></button>
+            </div>
+            <div class="tbl"><table>
+                <thead><tr><th>Item</th><th>What</th><th>Employee</th><th class="hide-sm">Location</th><th>Issued · expires</th><th>File</th><th class="r">Waiting</th><th>Your step</th><th></th></tr></thead>
+                <tbody>
+                    @foreach (var c in Rows(_tab))
+                    {
+                        var block = BlockReason(c);
+                        <tr>
+                            <td><ItemNo Cred="c" /></td>
+                            <td>@c.Label<div class="crumb">@Fmt.Dash(c.CertBodyName) · @Fmt.Dash(c.CertificateNumber)</div></td>
+                            <td><a class="linkbtn" href="/employees/@c.EmployeeId"><b>@c.Name</b></a><div class="crumb mono">@c.HrId</div></td>
+                            <td class="hide-sm">@c.Where</td>
+                            <td class="num">@Fmt.D(c.IssuedOn)<div><Due Days="c.DaysLeft(Today)" On="c.ExpiresOn" /></div></td>
+                            <td class="files">
+                                @{ var files = _files[c.CredentialId].ToList(); }
+                                @if (files.Count == 0) { <span class="chip bad">No file</span> }
+                                @foreach (var f in files)
+                                {
+                                    if (!Ua.CanViewFiles(f)) { <div class="lock" title="@f.SourceFileName">@Short(f.SourceFileName) · no file right</div> }
+                                    else if (string.Equals(f.TierTarget, "archive", StringComparison.OrdinalIgnoreCase)) { <div class="lock" title="Archived files take hours to restore">@Short(f.SourceFileName) · archived</div> }
+                                    else
+                                    {
+                                        <div style="white-space:nowrap">
+                                            <a class="btn sm" href="/files/@f.FileId" target="_blank" rel="noopener" title="Preview @f.SourceFileName in a new tab (logged)">Preview</a>
+                                            <a class="btn sm ghost" href="/files/@(f.FileId)?download=true" title="Download @f.SourceFileName (logged)">Download</a>
+                                            <div class="crumb" title="@f.SourceFileName">@Short(f.SourceFileName)@(f.SizeBytes is long b ? $" · {Size(b)}" : "")</div>
+                                        </div>
+                                    }
+                                }
+                            </td>
+                            <td class="num r">@(c.CreatedOn is null ? "—" : $"{(int)(DateTime.UtcNow - c.CreatedOn.Value).TotalDays} d")</td>
+                            <td>@VerifierRole(c)<div class="crumb">uploaded by @Fmt.Dash(c.CreatedBy)</div></td>
+                            <td>
+                                @if (block is null)
+                                {
+                                    if (_rejecting == c.CredentialId)
+                                    {
+                                        <div class="field" style="min-width:200px"><input @bind="_reason" placeholder="Reason (goes back to the uploader)" /></div>
+                                        <div class="btns" style="flex-wrap:nowrap;margin-top:4px">
+                                            <button class="btn sm danger" disabled="@(string.IsNullOrWhiteSpace(_reason))" @onclick="() => Reject(c)">Reject</button>
+                                            <button class="btn sm ghost" @onclick="() => _rejecting = 0">Cancel</button>
+                                        </div>
+                                    }
+                                    else
+                                    {
+                                        <div class="btns" style="flex-wrap:nowrap">
+                                            <button class="btn sm primary" disabled="@(c.FileCount == 0 && ImageRequired(c))" title="@(c.FileCount == 0 && ImageRequired(c) ? "The catalog requires a document image for this type" : "")" @onclick="() => Approve(c)">Approve</button>
+                                            <button class="btn sm danger" @onclick="() => { _rejecting = c.CredentialId; _reason = string.Empty; }">Reject</button>
+                                        </div>
+                                    }
+                                }
+                                else
+                                {
+                                    <span class="chip neutral" title="@block">@(Ua.CanApprove(c) ? "Not yours" : "No verifier right")</span>
+                                    <div class="crumb">@block</div>
+                                }
+                            </td>
+                        </tr>
+                    }
+                    @if (Rows(_tab).Count == 0)
+                    {
+                        <tr><td colspan="9" class="empty">Nothing waiting here.</td></tr>
+                    }
+                </tbody>
+            </table></div>
+            <div class="strip"><span>Waiting <b>@_rows.Count</b></span><span>Only verifiers (grant with Verify for the type and place, or admins) · never the uploader or the person themselves · DG and IFIA need the document image (catalog) · a SharePoint record verified or rejected here keeps the ECCM decision on later loads</span></div>
+        </div>
+        <div class="note info"><div><b>Sensitive fields</b> C3 identifiers (TWIC, ID, licence numbers) show masked to the last 4. Opening a document is logged in eccm.log_app_audit. Use <b>Preview</b> to check the document against the entered details before you approve; verifiers can open the evidence of items waiting for them even without the separate "open documents" right.</div></div>
+    }
+</section>
+
+@code {
+    private List<CredRow> _rows = [];
+    private List<DocType> _types = [];
+    private ILookup<int, FileRow> _files = Array.Empty<FileRow>().ToLookup(f => f.CredentialId);
+    private string _tab = "mine";
+    private int _rejecting;
+    private string _reason = "";
+
+    protected override async Task LoadAsync()
+    {
+        _rows = await Repo.PendingCredentialsAsync(Ua);
+        _types = await Repo.DocTypesAsync();
+        _files = (await Repo.CredentialFilesAsync(_rows.Where(c => c.FileCount > 0).Select(c => c.CredentialId))).ToLookup(f => f.CredentialId);
+        if (Rows("mine").Count == 0 && _rows.Count > 0) _tab = "all";
+    }
+
+    private List<CredRow> Rows(string tab)
+    {
+        var inScope = _rows.Where(c => Vs.Includes(c.GeoRegion, c.CountryCode, c.LocationCode));
+        return tab switch
+        {
+            "mine" => inScope.Where(c => BlockReason(c) is null).ToList(),
+            "sp" => inScope.Where(c => c.FromSharePoint).ToList(),
+            _ => inScope.ToList()
+        };
+    }
+
+    private string? BlockReason(CredRow c)
+    {
+        if (!Ua.CanApprove(c)) return $"Needs a verifier grant for {c.DocCode} here (Users & scope → verify)";
+        if (IsMine(c)) return "You uploaded it; another verifier must approve";
+        if (IsOwnRecord(c)) return "Your own credential; another verifier must approve";
+        if (c.EditedInEccmYN && string.Equals(c.EditedBy, Ua.Upn, StringComparison.OrdinalIgnoreCase)) return "You corrected its details; another verifier must approve";
+        return null;
+    }
+
+    /// <summary>Audit detail: CR-000442 · DG Shipper · Air - IATA · Jermaine Williams (BHS111).</summary>
+    private static string ItemText(CredRow c) =>
+        $"CR-{c.CredentialId:000000} · {c.Label} · {c.Name} ({c.HrId})";
+
+    private bool IsOwnRecord(CredRow c) => !string.IsNullOrEmpty(c.WorkEmail) && string.Equals(c.WorkEmail, Ua.Upn, StringComparison.OrdinalIgnoreCase);
+
+    private bool IsMine(CredRow c) =>
+        string.Equals(c.CreatedBy, Ua.Upn, StringComparison.OrdinalIgnoreCase) || string.Equals(c.CreatedBy, Ua.Name, StringComparison.OrdinalIgnoreCase);
+
+    private static string Short(string s) => s.Length > 28 ? s[..25] + "…" : s;
+    private static string Size(long b) => b >= 1_048_576 ? $"{b / 1_048_576d:0.0} MB" : $"{Math.Max(1, b / 1024)} KB";
+
+    private string VerifierRole(CredRow c) => _types.FirstOrDefault(t => t.DocTypeId == c.DocTypeId)?.VerifierRole ?? "Verifier";
+    private bool ImageRequired(CredRow c) => _types.FirstOrDefault(t => t.DocTypeId == c.DocTypeId)?.ImageUpload == "REQUIRED";
+
+    private async Task Approve(CredRow c)
+    {
+        if (BlockReason(c) is not null) return;
+        if (await RunAsync(async () =>
+        {
+            var n = await Repo.ApproveAsync(c.CredentialId, Ua.Upn);
+            if (n == 0) throw new InvalidOperationException("Already approved or rejected by someone else.");
+            await Repo.AuditAsync(Ua.Upn, "CRED_APPROVE", "credential", c.CredentialId.ToString(), c.EmployeeId, ItemText(c));
+        }))
+        {
+            Toast.Show($"CR-{c.CredentialId:000000} approved · record locked · status recalculated");
+            await ReloadAsync();
+        }
+    }
+
+    private async Task Reject(CredRow c)
+    {
+        if (BlockReason(c) is not null || string.IsNullOrWhiteSpace(_reason)) return;
+        var reason = _reason.Trim();
+        if (await RunAsync(async () =>
+        {
+            var n = await Repo.RejectAsync(c.CredentialId, Ua.Upn, reason);
+            if (n == 0) throw new InvalidOperationException("Already approved or rejected by someone else.");
+            await Repo.AuditAsync(Ua.Upn, "CRED_REJECT", "credential", c.CredentialId.ToString(), c.EmployeeId, $"{ItemText(c)}: {reason}");
+        }))
+        {
+            _rejecting = 0;
+            Toast.Show($"CR-{c.CredentialId:000000} rejected · back to the uploader with your reason");
+            await ReloadAsync();
+        }
+    }
+}

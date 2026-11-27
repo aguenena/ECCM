@@ -1,0 +1,96 @@
+@page "/eligibility"
+@inject AdminRepository Admin
+@inject EligibilityService Elig
+
+<PageTitle>ECCM · Eligibility check</PageTitle>
+
+<section class="wrap">
+    <div class="head"><div><h1>Eligibility check</h1><p>The same answer AIMS gets from <span class="mono">GET /api/eligibility?employee&amp;site&amp;date</span> before assigning a job</p></div></div>
+    <PageStatus Loading="Loading" Error="@Error" />
+
+    @if (!Loading && Error is null)
+    {
+        <div class="panel">
+            <div class="pb"><div class="filters">
+                <div class="field" style="flex:1 1 240px"><label class="label">Employee</label>
+                    <input @bind="_empQ" @bind:event="oninput" placeholder="Name or HR id" list="eccm-emps">
+                    <datalist id="eccm-emps">
+                        @foreach (var e in Ws.Employees.Where(e => e.ActiveYN).OrderBy(e => e.Name)) { <option value="@($"{e.Name} · {e.HrId}")"></option> }
+                    </datalist></div>
+                <div class="field" style="flex:1 1 240px"><label class="label">Site</label>
+                    <select @bind="_siteKey">
+                        <option value="">—</option>
+                        @foreach (var g in _sites.GroupBy(s => s.Level))
+                        {
+                            <optgroup label="@(g.Key switch { "ACTIVITY" => "Activities", "LOCATION" => "AmSpec offices", _ => "Terminals (rollout plan)" })">
+                                @foreach (var s in g) { <option value="@s.Key">@s.Label</option> }
+                            </optgroup>
+                        }
+                    </select></div>
+                <div class="field"><label class="label">Job date</label><input type="date" @bind="_date"></div>
+            </div></div>
+            @{ var r = Result(); }
+            @if (r is null)
+            {
+                <div class="pb"><p class="empty">Pick an employee and a site.</p></div>
+            }
+            else
+            {
+                <div class="result"><Badge Outcome="r.Outcome" Large="true" /><div><b>@r.Employee at @r.Site</b><div class="reason @(r.Outcome == Outcome.Dnu ? "bad" : "")">@r.Summary</div></div></div>
+                <div class="tbl"><table>
+                    <thead><tr><th>Required credential</th><th>Level</th><th>Held</th><th>Valid until</th><th>On job date</th></tr></thead>
+                    <tbody>
+                        @foreach (var i in r.Items)
+                        {
+                            <tr>
+                                <td>@i.Requirement</td><td><span class="chip neutral">@i.Level.ToLowerInvariant()</span></td><td>@(i.Held ? "Yes" : "—")</td>
+                                <td>@(i.Held ? Fmt.D(i.ExpiresOn) : "—")</td>
+                                <td><span class="chip @(i.Outcome == Outcome.Ok ? "ok" : i.Outcome == Outcome.Rst ? "warn" : "bad")">@i.Note</span></td>
+                            </tr>
+                        }
+                        @if (!r.RequirementsKnown) { <tr><td colspan="5" class="empty">No requirement rows for this site yet - add them under <a class="linkbtn" href="/site-requirements">Site requirements</a>.</td></tr> }
+                    </tbody>
+                </table></div>
+            }
+            <div class="strip"><span>Terminals come from AIMS for the rollout-plan pilots (SGP, US-NJ, NYH); requirements from eccm.cfg_site_requirements</span><span>API: <span class="mono">/api/eligibility?employee=@(_emp?.HrId ?? "HRID")&site=@(_siteKey.Length > 0 ? _siteKey : "TERMINAL:id")&date=@_date.ToString("yyyy-MM-dd")</span></span></div>
+        </div>
+    }
+</section>
+
+@code {
+    [SupplyParameterFromQuery(Name = "employee")] public int? EmployeeQuery { get; set; }
+    private string _empQ = "", _siteKey = "";
+    private DateTime _date;
+    private List<SiteRequirement> _reqs = [];
+    private List<TerminalRow> _terminals = [];
+    private List<Site> _sites = [];
+    private EmpRow? _emp;
+
+    protected override async Task LoadAsync()
+    {
+        _date = Today;
+        _reqs = await Admin.SiteRequirementsAsync();
+        _terminals = await Repo.TerminalsAsync();
+        _sites = EligibilityService.Sites(_reqs, _terminals, await Repo.LocationsAsync());
+        _siteKey = _sites.FirstOrDefault(s => s.Level == "ACTIVITY")?.Key ?? "";
+        if (EmployeeQuery is int id && Ws.Employees.FirstOrDefault(e => e.EmployeeId == id) is { } e) _empQ = $"{e.Name} · {e.HrId}";
+    }
+
+    private EmpRow? OnlyMatch(string q)
+    {
+        var m = Ws.Employees.Where(e => e.ActiveYN && e.Name.Contains(q, StringComparison.OrdinalIgnoreCase)).Take(2).ToList();
+        return m.Count == 1 ? m[0] : null;
+    }
+
+    private EligibilityResult? Result()
+    {
+        var q = _empQ.Trim();
+        _emp = q.Length == 0 ? null
+            : Ws.Employees.FirstOrDefault(e => $"{e.Name} · {e.HrId}" == q)
+              ?? Ws.Employees.FirstOrDefault(e => string.Equals(e.HrId, q, StringComparison.OrdinalIgnoreCase))
+              ?? OnlyMatch(q);
+        var site = Site.Parse(_siteKey, _sites);
+        if (_emp is null || site is null) return null;
+        return Elig.Check(_emp, Ws.CurrentOf(_emp.EmployeeId), site, _date, _reqs, _terminals);
+    }
+}

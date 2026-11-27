@@ -1,0 +1,38 @@
+@page "/about"
+
+<PageTitle>ECCM · How it's built</PageTitle>
+
+<section class="wrap">
+    <div class="head"><div><h1>How it's built</h1><p>One web app for every country, on the same Azure and Blazor setup as AMS Web, IEC and LEMS.</p></div></div>
+    <div class="panel"><div class="pb arch">
+        <div class="box"><b>Browser &amp; phone</b><span>Desktop for coordinators and HST; installable phone page (PWA, /m) for uploads and shipment photos.</span></div>
+        <div class="box"><b>Blazor web app</b><span>ASP.NET Core (.NET LTS), Interactive Server pages, minimal API <span class="mono">/api/eligibility</span> for AIMS. Entra ID sign-in, groups ECCM_App_Access / ECCM_App_Admins.</span></div>
+        <div class="box"><b>Azure SQL + Blob</b><span>AmSpecApps database, schema eccm (row scope by cfg_user_rights). Certificates and photos in the private container eccm-credentials of appeccmst.</span></div>
+        <div class="box"><b>Worker</b><span>sp_to_eccm.py: delta from SharePoint during the parallel run and nightly <span class="mono">--lifecycle-only</span> (tags, Cold / Archive). Alerts move to Azure Functions.</span></div>
+    </div></div>
+    <div class="grid2">
+        <div class="panel"><div class="ph"><h2>Rules built in</h2></div><div class="pb"><ul class="plain">
+            <li>Programme status is derived from the current credential, never typed in</li>
+            <li>DG shipper: expired or none = Not eligible; inside @Ws.Rules.DgWindow d or unverified = At risk</li>
+            <li>IFIA: expired or none = Not eligible; inside @Ws.Rules.IfiaWindow d = At risk</li>
+            <li>Verifier must differ from the uploader; approved records lock; renewals are new records</li>
+            <li>DG shipment: shipper and checker certified for the mode on the ship date; any "No" rejects</li>
+            <li>Country privacy rules decide whether C3 images may be stored</li>
+            <li>SharePoint rows can be verified / rejected in ECCM (verifier grant); the loader keeps that decision. Other edits stay with the PowerApps until cfg APP_EDIT_SP_ROWS_YN = 1</li>
+        </ul></div></div>
+        <div class="panel"><div class="ph"><h2>What it replaces</h2></div><div class="pb"><ul class="plain">
+            <li>TICC/IFIA Tracking System and DG Shipper Certificates PowerApps</li>
+            <li>Form F 101 and the ShippingDangerousGoods regional libraries</li>
+            <li>IFIA HR Census.accdb census-to-SharePoint load</li>
+            <li>documents.accdb prototype and the SG / US NJ pass spreadsheets</li>
+        </ul></div></div>
+    </div>
+    <div class="panel"><div class="ph"><h2>Connected systems</h2></div><div class="tbl"><table>
+        <thead><tr><th>System</th><th>Direction</th><th>What moves</th></tr></thead><tbody>
+            <tr><td>AmSpecMDM hr.dat_employees</td><td>In (loader)</td><td class="wrapt">Employees, location, hire / termination for US, Canada, Puerto Rico, USVI; Workday table after the cutover</td></tr>
+            <tr><td>SharePoint AmSpecDirectory</td><td>In, temporary</td><td class="wrapt">DG + IFIA certificates, attachments, flags, roster for people not in MDM - until the PowerApps are retired</td></tr>
+            <tr><td>AIMS</td><td>In (terminals) / out (API)</td><td class="wrapt">Terminals for the rollout plan; eligibility check at job assignment (Phase 2)</td></tr>
+            <tr><td>Microsoft Entra ID</td><td>In</td><td class="wrapt">Sign-in, groups, app roles</td></tr>
+            <tr><td>Power BI</td><td>Out</td><td class="wrapt">Counts and statuses from the eccm views; no C3 / C4 detail</td></tr>
+        </tbody></table></div></div>
+</section>

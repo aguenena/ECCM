@@ -1,0 +1,57 @@
+@page "/shipments"
+@inject ShipmentRepository Ships
+
+<PageTitle>ECCM · DG shipments</PageTitle>
+
+<section class="wrap">
+    <div class="head">
+        <div><h1>DG shipments</h1><p>Every dangerous-goods shipment by commercial carrier · replaces form F 101 and the regional ShippingDangerousGoods libraries</p></div>
+        <div class="btns">@if (Ws.ShipmentsEnabled) { <button class="btn primary" @onclick='() => Go("/shipments/new")'>New shipment</button> }</div>
+    </div>
+    <PageStatus Loading="Loading" Error="@Error" />
+    @if (!Loading && !Ws.ShipmentsEnabled)
+    {
+        <div class="note warn"><div><b>DG shipments are switched off</b> The shipment module (F 101 checklist) is a feature of DG credentials and is switched off@(Ws.Rollout.Feature(Rollout.DgShipments)?.EnabledYN == true ? " here (DG is not rolled out in the selected scope)" : "") · <a class="linkbtn" href="/catalog">Credential catalog</a> → DG → Feature.</div></div>
+    }
+
+    @if (!Loading && Ws.ShipmentsEnabled)
+    {
+        var all = _rows.Where(s => Vs.Includes(s.GeoRegion, s.CountryCode, s.LocationCode)).ToList();
+        var list = all.Where(s => _f switch { "open" => s.IsOpen, "SHIPPED" => s.State == "SHIPPED", "bad" => s.State is "REJECTED" or "BLOCKED", _ => true }).ToList();
+        <div class="panel">
+            <div class="tabs">
+                <button class="@(_f == "ALL" ? "on" : "")" @onclick='() => _f = "ALL"'>All <span class="n">@all.Count</span></button>
+                <button class="@(_f == "open" ? "on" : "")" @onclick='() => _f = "open"'>Open <span class="n">@(all.Count(s => s.IsOpen))</span></button>
+                <button class="@(_f == "SHIPPED" ? "on" : "")" @onclick='() => _f = "SHIPPED"'>Shipped <span class="n">@(all.Count(s => s.State == "SHIPPED"))</span></button>
+                <button class="@(_f == "bad" ? "on" : "")" @onclick='() => _f = "bad"'>Rejected / blocked <span class="n">@(all.Count(s => s.State is "REJECTED" or "BLOCKED"))</span></button>
+            </div>
+            <div class="tbl"><table>
+                <thead><tr><th>Shipment</th><th>Date</th><th>Location</th><th>Mode</th><th>UN / PSN</th><th>Shipper</th><th>Checker</th><th>State</th><th class="hide-sm">Carrier / tracking</th></tr></thead>
+                <tbody>
+                    @foreach (var s in list)
+                    {
+                        <tr class="click" tabindex="0" @onclick='() => Go($"/shipments/{s.ShipmentId}")'>
+                            <td class="mono"><b>@s.ShipmentNo</b></td>
+                            <td class="num">@Fmt.D(s.ShipDate)</td>
+                            <td>@Fmt.Dash(s.LocationName)</td>
+                            <td>@s.ModeName</td>
+                            <td class="mono">@s.UnNumber <span class="crumb" style="font-family:var(--f-body)">@s.ProperShippingName</span></td>
+                            <td>@Fmt.Dash(s.ShipperName)</td>
+                            <td>@Fmt.Dash(s.CheckerName)</td>
+                            <td><span class="chip @Fmt.ShipChip(s.State)">@Fmt.ShipState(s.State)</span>@if (!string.IsNullOrEmpty(s.StateReason)) { <div class="reason bad">@s.StateReason</div> }</td>
+                            <td class="hide-sm mono">@Fmt.Dash(s.Carrier) @s.TrackingNo</td>
+                        </tr>
+                    }
+                    @if (list.Count == 0) { <tr><td colspan="9" class="empty">No shipments here yet.</td></tr> }
+                </tbody>
+            </table></div>
+            <div class="strip"><span>Shipper and checker must each hold a valid, verified DG certificate for the mode on the ship date</span><span>Historical ShippingDangerousGoods files stay in SharePoint (index decision open)</span></div>
+        </div>
+    }
+</section>
+
+@code {
+    private List<ShipmentRow> _rows = [];
+    private string _f = "ALL";
+    protected override async Task LoadAsync() => _rows = await Ships.ListAsync(Ua);
+}

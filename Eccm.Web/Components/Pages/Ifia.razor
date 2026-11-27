@@ -1,0 +1,145 @@
+@page "/ifia"
+
+<PageTitle>ECCM · IFIA / TICC certificates</PageTitle>
+
+<section class="wrap">
+    <div class="head">
+        <div><h1>IFIA / TICC certificates</h1><p>Petroleum Inspector, Agricultural Superintendent, Chemicals, MARPOL Pre-Wash · 5-year validity · population = catalog "Applies to" (required) + everyone holding one, no employee flag</p></div>
+        <div class="btns">
+            <a class="btn" href="/export/ifia.csv?scope=@Uri.EscapeDataString(Vs.Value)" target="_blank">Export</a>
+            <button class="btn primary" @onclick='() => Go("/credentials/new?type=IFIA")'>Add certificate</button>
+        </div>
+    </div>
+    <PageStatus Loading="Loading" Error="@Error" />
+
+    @if (!Loading && Error is null)
+    {
+        // include leavers: tiles, gap list and coverage add leavers who hold an IFIA certificate (not every leaver the
+        // catalog "Applies to" would expect)
+        var holders = Ws.Programme("IFIA", _leavers)
+                        .Where(h => h.Emp.ActiveYN || Ws.CurrentOf(h.Emp.EmployeeId).Any(c => c.DocCode == "IFIA")).ToList();
+        var certs = Ws.Current.Where(c => c.DocCode == "IFIA" && (_leavers || c.EmployeeActiveYN)).ToList();
+        <div class="grid3">
+            <button class="typecard @(_status == Outcome.Dnu ? "on" : "")" @onclick="() => Tile(Outcome.Dnu)"><div class="top-row"><Badge Outcome="Outcome.Dnu" /><span class="big num" style="font-size:1.6rem">@(holders.Count(h => h.Status.Outcome == Outcome.Dnu))</span></div><div class="sub">expected, no valid certificate</div></button>
+            <button class="typecard @(_status == Outcome.Rst ? "on" : "")" @onclick="() => Tile(Outcome.Rst)"><div class="top-row"><Badge Outcome="Outcome.Rst" /><span class="big num" style="font-size:1.6rem">@(holders.Count(h => h.Status.Outcome == Outcome.Rst))</span></div><div class="sub">expiring within @Ws.Rules.IfiaWindow days</div></button>
+            <button class="typecard @(_status == Outcome.Ok ? "on" : "")" @onclick="() => Tile(Outcome.Ok)"><div class="top-row"><Badge Outcome="Outcome.Ok" /><span class="big num" style="font-size:1.6rem">@(holders.Count(h => h.Status.Outcome == Outcome.Ok))</span></div><div class="sub">valid beyond @Ws.Rules.IfiaWindow days</div></button>
+        </div>
+        <div class="panel">
+            <div class="tabs">
+                <button class="@(_tab == "cert" ? "on" : "")" @onclick='() => _tab = "cert"'>Certificates <span class="n">@certs.Count</span></button>
+                <button class="@(_tab == "gap" ? "on" : "")" @onclick='() => _tab = "gap"'>Gap list <span class="n">@(holders.Count(h => h.Status.Outcome == Outcome.Dnu))</span></button>
+                <button class="@(_tab == "branch" ? "on" : "")" @onclick='() => _tab = "branch"'>Coverage by location</button>
+            </div>
+            <div class="pb"><div class="filters">
+                <div class="field" style="flex:1 1 220px"><label class="label">Search</label><input @bind="_q" @bind:event="oninput" placeholder="Name, HR id, location, certificate #, item (CR-000442)"></div>
+                <div class="field"><label class="label">Variant</label>
+                    <select @bind="_cat"><option value="">Any</option>@foreach (var n in certs.Select(c => c.CategoryName ?? "").Distinct().Order()) { <option value="@n">@n</option> }</select></div>
+                <div class="field"><label class="label">&nbsp;</label><label class="crumb"><input type="checkbox" @bind="_leavers" /> include leavers</label></div>
+                <button class="btn ghost" @onclick='() => { _q = ""; _cat = ""; _status = null; _leavers = false; }'>Clear</button>
+            </div></div>
+
+            @if (_tab == "cert")
+            {
+                var rows = certs.Select(c => (C: c, O: Ifo(c)))
+                                .Where(x => (_status is null || x.O == _status) && (_cat.Length == 0 || x.C.CategoryName == _cat) && (Fmt.ItemId(_q) is int id ? x.C.CredentialId == id : Match(x.C.Name, x.C.HrId, x.C.Where, x.C.CertificateNumber)))
+                                .OrderBy(x => x.O).ThenBy(x => x.C.ExpiresOn).ToList();
+                <div class="tbl"><table>
+                    <thead><tr><th>Status</th><th>Employee</th><th class="hide-sm">Location</th><th>Variant</th><th>Certificate #</th><th>Certified</th><th>Expires</th><th class="hide-sm">File</th><th>Item</th></tr></thead>
+                    <tbody>
+                        @foreach (var x in rows.Take(_show))
+                        {
+                            <tr class="click" tabindex="0" @onclick='() => Go($"/employees/{x.C.EmployeeId}")'>
+                                <td><Badge Outcome="x.O" /></td>
+                                <td><b>@x.C.Name</b><div class="crumb mono">@x.C.HrId@if (!x.C.EmployeeActiveYN) { <span> · left</span> }</div></td>
+                                <td class="hide-sm">@x.C.Where</td>
+                                <td>@x.C.CategoryName</td>
+                                <td class="mono">@Fmt.Dash(x.C.CertificateNumber)</td>
+                                <td class="num">@Fmt.D(x.C.IssuedOn)</td>
+                                <td><Due Days="x.C.DaysLeft(Today)" On="x.C.ExpiresOn" /></td>
+                                <td class="hide-sm">@(x.C.FileCount > 0 ? "✓" : "—")</td>
+                                <td><ItemNo Cred="x.C" /></td>
+                            </tr>
+                        }
+                        @if (rows.Count == 0) { <tr><td colspan="9" class="empty">No certificates match.</td></tr> }
+                        else if (rows.Count > _show) { <tr><td colspan="8"><button class="btn sm ghost" @onclick="() => _show += 200">Show more (@(rows.Count - _show) left)</button></td></tr> }
+                    </tbody>
+                </table></div>
+            }
+            else if (_tab == "gap")
+            {
+                var gap = holders.Where(h => h.Status.Outcome == Outcome.Dnu
+                                             && (Fmt.ItemId(_q) is int gid ? Ws.CurrentOf(h.Emp.EmployeeId).Any(c => c.CredentialId == gid) : Match(h.Emp.Name, h.Emp.HrId, h.Emp.Where, null))
+                                             && (_cat.Length == 0 || h.Status.Cred?.CategoryName == _cat))
+                                 .OrderBy(h => h.Emp.CountryCode).ThenBy(h => h.Emp.LocationName).ThenBy(h => h.Emp.Name).ToList();
+                <div class="tbl"><table>
+                    <thead><tr><th>Employee</th><th>Country · location</th><th>Why expected</th><th>Last certificate</th><th>Source</th><th>Next step</th></tr></thead>
+                    <tbody>
+                        @foreach (var h in gap.Take(_show))
+                        {
+                            var last = h.Status.Cred;
+                            <tr class="click" tabindex="0" @onclick='() => Go($"/employees/{h.Emp.EmployeeId}")'>
+                                <td><b>@h.Emp.Name</b><div class="crumb mono">@h.Emp.HrId@if (!h.Emp.ActiveYN) { <span> · left @Fmt.D(h.Emp.TerminationDate)</span> }</div></td>
+                                <td>@h.Emp.CountryCode · @h.Emp.Where</td>
+                                <td>@(Ws.Members.Why("IFIA", h.Emp, Ws.CurrentOf(h.Emp.EmployeeId)))</td>
+                                <td class="mono">@(last is null ? "—" : $"{last.CertificateNumber} · expired {last.ExpiresOn:MMM yyyy}")</td>
+                                <td><span class="src">@h.Emp.SourceLabel</span></td>
+                                <td><span class="chip @(last is null ? "warn" : "info")">@(last is null ? "Book exam" : "Renewal exam")</span></td>
+                            </tr>
+                        }
+                        @if (gap.Count == 0) { <tr><td colspan="6" class="empty">No gaps in this scope.</td></tr> }
+                        else if (gap.Count > _show) { <tr><td colspan="6"><button class="btn sm ghost" @onclick="() => _show += 200">Show more (@(gap.Count - _show) left)</button></td></tr> }
+                    </tbody>
+                </table></div>
+            }
+            else
+            {
+                var br = holders.GroupBy(h => (h.Emp.CountryCode, h.Emp.LocationName))
+                                .Select(g => (g.Key.CountryCode, Location: g.Key.LocationName ?? "—", Eligible: g.Count(), Certified: g.Count(h => h.Status.Outcome != Outcome.Dnu)))
+                                .OrderByDescending(x => x.Eligible).ToList();
+                <div class="tbl"><table>
+                    <thead><tr><th>Country</th><th>Location</th><th class="r">Expected</th><th class="r">Certified</th><th>Coverage</th></tr></thead>
+                    <tbody>
+                        @foreach (var b in br)
+                        {
+                            <tr><td>@b.CountryCode</td><td>@b.Location</td><td class="num r">@b.Eligible</td><td class="num r">@b.Certified</td>
+                                <td><div class="bar" style="max-width:160px"><span class="a" style="width:@(Fmt.W(Fmt.Share(b.Certified, b.Eligible)))"></span></div></td></tr>
+                        }
+                    </tbody>
+                </table></div>
+            }
+            <div class="strip"><span>Live: @certs.Count current IFIA certificates · @(certs.Count(c => c.ExpiresOn >= Today)) valid · newest issued @(Fmt.Long(certs.Count == 0 ? null : certs.Max(c => c.IssuedOn)))</span><span>Eligibility (IFIA_ELIGIBLE) comes from the SharePoint employees list</span></div>
+        </div>
+    }
+</section>
+
+@code {
+    [SupplyParameterFromQuery(Name = "tab")] public string? TabQuery { get; set; }
+    private string _tab = "cert", _q = "", _cat = "";
+    private bool _leavers;   // adds leavers' certificates to the list and leavers holding one to tiles / gap / coverage
+    private Outcome? _status;
+    private int _show = 200;
+
+    protected override Task LoadAsync()
+    {
+        if (TabQuery is "gap" or "branch") _tab = TabQuery;
+        return Task.CompletedTask;
+    }
+
+    private Outcome Ifo(CredRow c)
+    {
+        var d = c.DaysLeft(Today);
+        return d is < 0 ? Outcome.Dnu : d is not null && d <= Ws.Rules.IfiaWindow ? Outcome.Rst : Outcome.Ok;
+    }
+
+    private void Tile(Outcome o)
+    {
+        _status = _status == o ? null : o;
+        _tab = _status == Outcome.Dnu ? "gap" : "cert";
+    }
+
+    private bool Match(params string?[] values)
+    {
+        var q = _q.Trim();
+        return q.Length == 0 || values.Any(v => v is not null && v.Contains(q, StringComparison.OrdinalIgnoreCase));
+    }
+}

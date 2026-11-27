@@ -1,0 +1,144 @@
+@page "/"
+@inject ShipmentRepository Ships
+
+<PageTitle>ECCM · Compliance dashboard</PageTitle>
+
+<section class="wrap">
+    <div class="head">
+        <div><h1>Compliance dashboard</h1><p>@Vs.Label · employees from MDM hr.dat_employees (census) and the SharePoint directory · Phase 1 programmes: Dangerous Goods and IFIA@(Ws.ShipmentsEnabled ? " · DG shipments" : "")</p></div>
+        <div class="btns">
+            <button class="btn" @onclick='() => Go("/eligibility")'>Eligibility check</button>
+            @if (Ws.ShipmentsEnabled) { <button class="btn" @onclick='() => Go("/shipments/new")'>New DG shipment</button> }
+            <button class="btn primary" @onclick='() => Go("/credentials/new")'>Add credential</button>
+        </div>
+    </div>
+    <PageStatus Loading="Loading" Error="@Error" />
+
+    @if (!Loading && Error is null)
+    {
+        var dg = Ws.Programme("DG");
+        var ifia = Ws.Programme("IFIA");
+        <div class="grid3">
+            <button class="typecard" @onclick='() => Go("/dg")'>
+                <div class="top-row"><span class="code">DG</span><span class="crumb mono">@(Fmt.Pct(dg.Count(h => h.Status.Outcome == Outcome.Ok), dg.Count)) eligible</span></div>
+                <div><div class="big num">@Fmt.N(dg.Count)</div><div class="sub">flagged DG shippers · Air, Road, Sea</div></div>
+                <dl>
+                    <dt>Valid certificate</dt><dd>@(dg.Count(h => h.Status.Outcome == Outcome.Ok))</dd>
+                    <dt>Expiring within @Ws.Rules.DgWindow days / unverified</dt><dd>@(dg.Count(h => h.Status.Outcome == Outcome.Rst))</dd>
+                    <dt>No valid certificate</dt><dd>@(dg.Count(h => h.Status.Outcome == Outcome.Dnu))</dd>
+                </dl>
+            </button>
+            <button class="typecard" @onclick='() => Go("/ifia")'>
+                <div class="top-row"><span class="code">IFIA</span><span class="crumb mono">@(Fmt.Pct(ifia.Count(h => h.Status.Outcome != Outcome.Dnu), ifia.Count)) certified</span></div>
+                <div><div class="big num">@Fmt.N(ifia.Count)</div><div class="sub">in the IFIA programme (Applies to or holding one) in @(ifia.Select(h => h.Emp.CountryCode).Distinct().Count()) countries</div></div>
+                <dl>
+                    <dt>Valid certificate</dt><dd>@(ifia.Count(h => h.Status.Outcome == Outcome.Ok))</dd>
+                    <dt>Expiring within @Ws.Rules.IfiaWindow days</dt><dd>@(ifia.Count(h => h.Status.Outcome == Outcome.Rst))</dd>
+                    <dt>Eligible, no valid certificate</dt><dd>@(ifia.Count(h => h.Status.Outcome == Outcome.Dnu))</dd>
+                </dl>
+            </button>
+            <button class="typecard" @onclick='() => Go("/site-requirements")'>
+                <div class="top-row"><span class="code">TA</span><span class="crumb mono">Phase 2 pilot</span></div>
+                <div><div class="big num">@(Fmt.N(Ws.Current.Count(c => c.DocCode is not "DG" and not "IFIA")))</div><div class="sub">terminal passes, TWIC, licences, training on file</div></div>
+                <dl><dt>Pilot</dt><dd>SG&nbsp;·&nbsp;NJ&nbsp;·&nbsp;NYH</dd><dt>Starts</dt><dd>after&nbsp;Phase&nbsp;1</dd></dl>
+            </button>
+        </div>
+
+        <div class="grid2">
+            <div class="panel">
+                <div class="ph"><h2>Expiring in the next @Ws.Warn2 days</h2><button class="btn ghost" @onclick='() => Go("/calendar")'>Open calendar</button></div>
+                <div class="tbl"><table>
+                    <thead><tr><th>Employee</th><th>Credential</th><th>Expires</th><th class="hide-sm">Location</th><th>Action</th></tr></thead>
+                    <tbody>
+                        @foreach (var c in _due.Take(12))
+                        {
+                            <tr class="click" tabindex="0" @onclick='() => Go($"/employees/{c.EmployeeId}")'>
+                                <td><b>@c.Name</b></td><td>@c.DocCode · @c.CategoryName</td><td><Due Days="c.DaysLeft(Today)" On="c.ExpiresOn" /></td>
+                                <td class="hide-sm">@c.Where</td>
+                                <td class="crumb">@(c.DaysLeft(Today) <= Ws.Warn1 ? $"{Ws.Warn1}-day alert" : $"{Ws.Warn2}-day alert") · @(c.ApprovedYN ? "verified" : "not verified")</td>
+                            </tr>
+                        }
+                        @if (_due.Count == 0)
+                        {
+                            <tr><td colspan="5" class="empty">Nothing expires in the next @Ws.Warn2 days.</td></tr>
+                        }
+                        else if (_due.Count > 12)
+                        {
+                            <tr><td colspan="5" class="crumb">+ @(_due.Count - 12) more in the calendar</td></tr>
+                        }
+                    </tbody>
+                </table></div>
+            </div>
+            <div class="panel">
+                <div class="ph"><h2>Needs attention</h2></div>
+                <div class="pb stack">
+                    <div class="rowline"><div><b>@_pendingCount items</b> waiting for verification<div class="crumb">@_oldestPending</div></div><button class="chip warn" style="border:0;cursor:pointer" @onclick='() => Go("/verification")'>Review</button></div>
+                    @foreach (var s in _ships.Where(x => x.State is "BLOCKED" or "REJECTED" && x.ShipDate >= Today.AddDays(-30)).Take(2))
+                    {
+                        <div class="rowline"><div><b>@s.ShipmentNo</b> @(s.State == "BLOCKED" ? "blocked" : "rejected") at @Fmt.Dash(s.LocationName)<div class="crumb">@s.StateReason</div></div><button class="chip bad" style="border:0;cursor:pointer" @onclick='() => Go($"/shipments/{s.ShipmentId}")'>Open</button></div>
+                    }
+                    <div class="rowline"><div><b>@(dg.Count(h => h.Status.Outcome == Outcome.Dnu)) DG shippers</b> with no valid certificate<div class="crumb">Flag set, certificate missing or expired</div></div><button class="chip bad" style="border:0;cursor:pointer" @onclick='() => Go("/dg?status=dnu")'>Assign course</button></div>
+                    <div class="rowline"><div><b>@(ifia.Count(h => h.Status.Outcome == Outcome.Dnu)) people expected to hold IFIA</b> without a valid certificate<div class="crumb">Gap list by country and location</div></div><button class="chip warn" style="border:0;cursor:pointer" @onclick='() => Go("/ifia?tab=gap")'>Gap list</button></div>
+                    <div class="rowline"><div><b>@_noFile credentials</b> in date with no document on file<div class="crumb">Valid today, nothing in Blob storage</div></div><button class="chip neutral" style="cursor:pointer" @onclick='() => Go("/reports")'>Report</button></div>
+                    <div class="rowline"><div><b>@_noMdm active staff</b> not in MDM<div class="crumb">Manual ids kept on the directory roster (Bahamas, BES …) · @_noMdmDg are DG shippers</div></div><button class="chip neutral" style="cursor:pointer" @onclick='() => Go("/employees?src=Directory")'>Review</button></div>
+                </div>
+            </div>
+        </div>
+
+        @if (Ws.ShipmentsEnabled)
+        {
+        <div class="panel">
+            <div class="ph"><h2>Recent DG shipments</h2><button class="btn ghost" @onclick='() => Go("/shipments")'>View all</button></div>
+            <div class="tbl"><table>
+                <thead><tr><th>Shipment</th><th>Date</th><th>Location</th><th>Mode</th><th class="hide-sm">UN / PSN</th><th>Shipper · checker</th><th>State</th></tr></thead>
+                <tbody>
+                    @foreach (var s in _ships.Take(5))
+                    {
+                        <tr class="click" tabindex="0" @onclick='() => Go($"/shipments/{s.ShipmentId}")'>
+                            <td class="mono"><b>@s.ShipmentNo</b></td><td class="num">@Fmt.D(s.ShipDate)</td><td>@Fmt.Dash(s.LocationName)</td><td>@s.ModeName</td>
+                            <td class="hide-sm mono">@s.UnNumber <span class="crumb" style="font-family:var(--f-body)">@s.ProperShippingName</span></td>
+                            <td>@Fmt.Dash(s.ShipperName) · @Fmt.Dash(s.CheckerName)</td>
+                            <td><span class="chip @Fmt.ShipChip(s.State)">@Fmt.ShipState(s.State)</span></td>
+                        </tr>
+                    }
+                    @if (_ships.Count == 0)
+                    {
+                        <tr><td colspan="7" class="empty">No shipments recorded in ECCM yet. Start one from <a class="linkbtn" href="/shipments/new">New DG shipment</a>.</td></tr>
+                    }
+                </tbody>
+            </table></div>
+        </div>
+        }
+    }
+</section>
+
+@code {
+    private List<CredRow> _due = [];
+    private List<ShipmentRow> _ships = [];
+    private int _pendingCount, _noFile, _noMdm, _noMdmDg;
+    private string _oldestPending = "";
+
+    protected override async Task LoadAsync()
+    {
+        _ships = Ws.ShipmentsEnabled   // separate phase (cfg SHIPMENTS_ENABLED_YN)
+            ? (await Ships.ListAsync(Ua, 100)).Where(s => Vs.Includes(s.GeoRegion, s.CountryCode, s.LocationCode)).ToList()
+            : [];
+        Compute();
+    }
+
+    protected override Task OnScopeChangedAsync() => LoadAsync();
+
+    private void Compute()
+    {
+        _due = Ws.Current.Where(c => c.EmployeeActiveYN && c.DaysLeft(Today) is >= 0 && c.DaysLeft(Today) <= Ws.Warn2)
+                         .OrderBy(c => c.ExpiresOn).ToList();
+        var pending = Ws.Current.Where(c => !c.ApprovedYN && (!c.FromSharePoint || c.ExpiresOn is null || c.ExpiresOn >= Today)).ToList();
+        _pendingCount = pending.Count;
+        var oldest = pending.Where(p => p.CreatedOn is not null).OrderBy(p => p.CreatedOn).FirstOrDefault();
+        _oldestPending = oldest is null ? "Queue is empty" : $"Oldest: {oldest.DocCode} · {oldest.Name}, {(int)(DateTime.UtcNow - oldest.CreatedOn!.Value).TotalDays} d";
+        _noFile = Ws.Current.Count(c => c.EmployeeActiveYN && c.FileCount == 0 && (c.ExpiresOn is null || c.ExpiresOn >= Today));
+        var active = Ws.Employees.Where(e => e.ActiveYN).ToList();
+        _noMdm = active.Count(e => !e.InMdm);
+        _noMdmDg = active.Count(e => !e.InMdm && Ws.InProgramme("DG", e));
+    }
+}

@@ -1,0 +1,128 @@
+@page "/dg"
+
+<PageTitle>ECCM · DG shippers</PageTitle>
+
+<section class="wrap">
+    <div class="head">
+        <div><h1>DG shippers</h1><p>Employees flagged as Dangerous Goods shippers · sorted Not eligible → At risk → Eligible, then by expiry</p></div>
+        <div class="btns">
+            <a class="btn" href="/export/dg-shippers.csv?scope=@Uri.EscapeDataString(Vs.Value)" target="_blank">Export</a>
+            <a class="btn" href="@MailTo()">E-mail this list</a>
+            <button class="btn primary" @onclick='() => Go("/credentials/new?type=DG")'>Add certificate</button>
+        </div>
+    </div>
+    <PageStatus Loading="Loading" Error="@Error" />
+
+    @if (!Loading && Error is null)
+    {
+        var all = Holders();
+        <div class="grid3">
+            @foreach (var o in new[] { Outcome.Dnu, Outcome.Rst, Outcome.Ok })
+            {
+                <button class="typecard @(_status == o ? "on" : "")" @onclick="() => _status = _status == o ? null : o">
+                    <div class="top-row"><Badge Outcome="o" /><span class="big num" style="font-size:1.6rem">@(all.Count(h => h.Status.Outcome == o))</span></div>
+                </button>
+            }
+        </div>
+        <div class="panel">
+            <div class="pb">
+                <div class="filters">
+                    <div class="field" style="flex:1 1 220px"><label class="label" for="dq">Search</label><input id="dq" @bind="_q" @bind:event="oninput" placeholder="Name, HR id, location, item (CR-000442)"></div>
+                    <div class="field"><label class="label" for="dmode">Mode</label>
+                        <select id="dmode" @bind="_mode">
+                            <option value="">Any</option>
+                            @foreach (var m in _modes) { <option value="@m">@m</option> }
+                        </select></div>
+                    <div class="field"><label class="label" for="dexp">Expiry</label>
+                        <select id="dexp" @bind="_exp">
+                            <option value="any">Any</option><option value="over">Expired / none</option><option value="60">Next 60 days</option><option value="90">Next 90 days</option>
+                        </select></div>
+                    <div class="field"><label class="label">&nbsp;</label><label class="crumb"><input type="checkbox" @bind="_leavers" /> include leavers</label></div>
+                    <button class="btn ghost" type="button" @onclick="Clear">Clear</button>
+                </div>
+            </div>
+            @{ var list = Filtered(all).ToList(); }
+            <div class="tbl"><table>
+                <thead><tr><th>Status</th><th>Employee</th><th>HR id</th><th class="hide-sm">Location</th><th>Mode</th><th class="hide-sm">Certifying body</th><th>Expires</th><th>Verified</th><th>Item</th></tr></thead>
+                <tbody>
+                    @foreach (var h in list.Take(_show))
+                    {
+                        var c = h.Status.Cred;
+                        <tr class="click" tabindex="0" @onclick='() => Go($"/employees/{h.Emp.EmployeeId}")'>
+                            <td><Badge Outcome="h.Status.Outcome" />@if (h.Status.Reason.Length > 0) { <div class="reason @(h.Status.Outcome == Outcome.Dnu ? "bad" : "")">@h.Status.Reason</div> }</td>
+                            <td><b>@h.Emp.Name</b>@if (!h.Emp.ActiveYN) { <div class="crumb">Left @Fmt.D(h.Emp.TerminationDate)</div> }</td>
+                            <td class="mono">@h.Emp.HrId</td>
+                            <td class="hide-sm">@h.Emp.Where</td>
+                            <td>@Fmt.Dash(c?.CategoryName)</td>
+                            <td class="hide-sm">@Fmt.Dash(c?.CertBodyName)</td>
+                            <td><Due Days="c?.DaysLeft(Today)" On="c?.ExpiresOn" Window="Ws.Rules.DgWindow" /></td>
+                            <td>@if (c is null) { <span>—</span> } else if (c.ApprovedYN) { <span class="chip ok">Verified</span> } else { <span class="chip info">Pending</span> }</td>
+                            <td><ItemNo Cred="c" /></td>
+                        </tr>
+                    }
+                    @if (list.Count == 0)
+                    {
+                        <tr><td colspan="9" class="empty">No shippers match these filters.</td></tr>
+                    }
+                    else if (list.Count > _show)
+                    {
+                        <tr><td colspan="9"><button class="btn sm ghost" @onclick="() => _show += 200">Show @(Math.Min(200, list.Count - _show)) more</button></td></tr>
+                    }
+                </tbody>
+            </table></div>
+            <div class="strip"><span>Showing <b>@(Math.Min(_show, list.Count))</b> of <b>@all.Count</b> flagged shippers</span><span>Certificates on file: @_dgAll DG · @(string.Join(" · ", _byMode.Select(m => $"{m.Value} {m.Key}")))</span></div>
+        </div>
+    }
+</section>
+
+@code {
+    [SupplyParameterFromQuery(Name = "status")] public string? StatusQuery { get; set; }
+
+    private Outcome? _status;
+    private string _q = "", _mode = "", _exp = "any";
+    private int _show = 200;
+    private List<string> _modes = [];
+    private int _dgAll;
+    private Dictionary<string, int> _byMode = [];
+
+    protected override Task LoadAsync()
+    {
+        _status = StatusQuery switch { "dnu" => Outcome.Dnu, "rst" => Outcome.Rst, "ok" => Outcome.Ok, _ => null };
+        var dg = Ws.Current.Where(c => c.DocCode == "DG").ToList();
+        _modes = dg.Select(c => c.CategoryName ?? "").Where(n => n.Length > 0).Distinct().Order().ToList();
+        _dgAll = dg.Count;
+        _byMode = dg.GroupBy(c => c.CategoryName ?? "—").ToDictionary(g => g.Key, g => g.Count());
+        return Task.CompletedTask;
+    }
+
+    private List<Workspace.Holder> Holders() =>
+        Ws.Programme("DG", _leavers).OrderBy(h => h.Status.Outcome).ThenBy(h => h.Status.Cred?.ExpiresOn ?? DateTime.MinValue).ToList();
+
+    private IEnumerable<Workspace.Holder> Filtered(List<Workspace.Holder> all)
+    {
+        var q = _q.Trim();
+        var item = Fmt.ItemId(q);
+        return all.Where(h =>
+            (_status is null || h.Status.Outcome == _status)
+            && (_mode.Length == 0 || h.Status.Cred?.CategoryName == _mode)
+            && (_exp switch
+            {
+                "over" => h.Status.Cred is null || h.Status.Cred.DaysLeft(Today) < 0,
+                "60" or "90" => h.Status.Cred?.DaysLeft(Today) is int d && d >= 0 && d <= int.Parse(_exp),
+                _ => true
+            })
+            && (q.Length == 0
+                || (item is int id ? Ws.CurrentOf(h.Emp.EmployeeId).Any(c => c.CredentialId == id)
+                                   : $"{h.Emp.Name} {h.Emp.HrId} {h.Emp.Where} {h.Status.Cred?.CertificateNumber}".Contains(q, StringComparison.OrdinalIgnoreCase))));
+    }
+
+    private bool _leavers;
+    private void Clear() { _q = ""; _mode = ""; _exp = "any"; _status = null; _leavers = false; }
+
+    private string MailTo()
+    {
+        if (Loading || Error is not null) return "mailto:";
+        var mails = Filtered(Holders()).Where(h => h.Emp.ActiveYN).Select(h => h.Emp.WorkEmail).Where(m => !string.IsNullOrEmpty(m)).Distinct().Take(150);
+        return "mailto:?subject=" + Uri.EscapeDataString("DG shippers") + "&bcc=" + string.Join(";", mails);
+    }
+}

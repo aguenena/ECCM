@@ -1,0 +1,410 @@
+@page "/employees/{Id:int}"
+
+<PageTitle>ECCM · @(_emp?.Name ?? "Employee")</PageTitle>
+
+<section class="wrap">
+    <PageStatus Loading="Loading" Error="@Error" />
+    @if (!Loading && _emp is null && Error is null)
+    {
+        <div class="head"><div><div class="crumb"><a href="/employees">Employees</a></div><h1>Employee not found</h1><p>Not in ECCM, or outside your data scope.</p></div></div>
+    }
+    else if (_emp is not null)
+    {
+        var e = _emp;
+        var current = Ws.CurrentOf(e.EmployeeId);
+        var overall = Ws.StatusOf(e);
+        var dg = Ws.Rules.Programme("DG", current);
+        var ifia = Ws.Rules.Programme("IFIA", current);
+        var inDg = Ws.InProgramme("DG", e);
+        var ifiaWhy = Ws.Members.Why("IFIA", e, current);
+        <div class="head">
+            <div>
+                <div class="crumb"><a href="/employees">Employees</a> / @e.Name</div>
+                <h1>@e.Name <span class="mono" style="font-size:1.1rem;color:var(--muted)">@e.HrId</span></h1>
+                <p>@(string.Join(" · ", new[] { e.JobTitle, e.FunctionCode }.Where(x => !string.IsNullOrWhiteSpace(x)))) @(string.IsNullOrWhiteSpace(e.JobTitle) && string.IsNullOrWhiteSpace(e.FunctionCode) ? "" : "·") @e.Where · @(Fmt.Dash(e.CountryName) + (e.StateName is null ? "" : " · " + e.StateName)) · @Fmt.Dash(e.WorkEmail) <span class="src">@e.SourceLabel · @e.MatchStatus</span></p>
+            </div>
+            <div class="btns">
+                <button class="btn" @onclick='() => Go($"/eligibility?employee={e.EmployeeId}")'>Check a site</button>
+                @if (Ua.CanEdit(e))
+                {
+                    <button class="btn primary" @onclick='() => Go($"/credentials/new?employee={e.EmployeeId}")'>Add credential</button>
+                }
+            </div>
+        </div>
+
+        <div class="panel"><div class="pb" style="display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center">
+            <Badge Outcome="overall.Outcome" Large="true" />
+            <div>
+                <b>@(overall.Outcome switch { Outcome.Ok => "All programme credentials valid", Outcome.Rst => "Needs attention", Outcome.Dnu => "Not eligible for a programme they are in", _ => "Not in the DG or IFIA programme" })</b>
+                <div class="reason">@(overall.Reason.Length > 0 ? overall.Reason : e.ActiveYN ? "" : $"Left the company {Fmt.D(e.TerminationDate)}")</div>
+            </div>
+        </div></div>
+
+        <div class="dims">
+            <button class="dim @(e.ActiveYN ? "" : "bad")" @onclick='() => _tab = "flags"'><span class="label">HR status</span><b>@(e.ActiveYN ? "Active" : "Left")</b><span class="crumb">@e.SourceLabel · @(e.ActiveYN ? "" : Fmt.D(e.TerminationDate))</span></button>
+            <button class="dim @(DimCss(inDg, dg))" @onclick='() => _tab = "flags"'><span class="label">@(Ws.Members.Name("DG"))</span><b>@(inDg ? dg.Outcome.Text() : "Not flagged")</b><span class="crumb">@(dg.Cred is null ? "no certificate" : $"{dg.Cred.CategoryName} · {StatusRules.ExpiryText(dg.Days)}")</span></button>
+            <button class="dim @(DimCss(ifiaWhy is not null, ifia))" @onclick='() => _tab = "role"'><span class="label">IFIA</span><b>@(ifiaWhy is not null ? ifia.Outcome.Text() : "Not expected")</b><span class="crumb">@(ifia.Cred is null ? (ifiaWhy ?? "no Applies to rule matches") : $"#{ifia.Cred.CertificateNumber} · {StatusRules.ExpiryText(ifia.Days)}")</span></button>
+            <button class="dim" @onclick='() => _tab = "docs"'><span class="label">Documents</span><b>@_files.Count</b><span class="crumb">in Blob storage</span></button>
+            <button class="dim" @onclick='() => _tab = "creds"'><span class="label">Credentials</span><b>@_creds.Count</b><span class="crumb">@current.Count current</span></button>
+            <button class="dim" @onclick='() => _tab = "hist"'><span class="label">Workday</span><b>@Fmt.Dash(e.WorkdayWorkerId)</b><span class="crumb">census @Fmt.Dash(e.MdmEmployeeId)</span></button>
+        </div>
+
+        <div class="panel">
+            <div class="tabs">
+                <button class="@(_tab == "creds" ? "on" : "")" @onclick='() => _tab = "creds"'>Credentials <span class="n">@_creds.Count</span></button>
+                <button class="@(_tab == "docs" ? "on" : "")" @onclick='() => _tab = "docs"'>Documents <span class="n">@_files.Count</span></button>
+                <button class="@(_tab == "role" ? "on" : "")" @onclick='() => _tab = "role"'>Role requirements <span class="n">@Expected().Count</span></button>
+                <button class="@(_tab == "flags" ? "on" : "")" @onclick='() => _tab = "flags"'>Flags &amp; HR</button>
+                <button class="@(_tab == "hist" ? "on" : "")" @onclick='() => _tab = "hist"'>History</button>
+            </div>
+            @if (_tab == "creds")
+            {
+                var currentIds = current.Select(c => c.CredentialId).ToHashSet();
+                <div class="tbl"><table>
+                    <thead><tr><th>Group</th><th>Credential</th><th>Issuer</th><th>Number</th><th>Issued</th><th>Expires</th><th>Verified</th><th>File</th><th>Item</th></tr></thead>
+                    <tbody>
+                        @foreach (var c in _creds)
+                        {
+                            var isCur = currentIds.Contains(c.CredentialId);
+                            var dt = _types.FirstOrDefault(t => t.DocTypeId == c.DocTypeId);
+                            <tr style="@(isCur ? "" : "opacity:.6")">
+                                <td>@Fmt.Dash(dt?.GroupName ?? dt?.Family)</td>
+                                <td><b>@c.Label</b>@if (!isCur) { <div class="crumb">superseded · history</div> }@if (c.ScopeLevel is not null && c.ScopeLevel != "GLOBAL") { <div class="crumb">@c.ScopeLevel · @Fmt.Dash(c.ScopeLabel)</div> }</td>
+                                <td>@Fmt.Dash(c.CertBodyName)</td>
+                                <td class="mono">@(Fmt.Mask(c.CertificateNumber, dt?.DataClass ?? "C2"))</td>
+                                <td class="num">@Fmt.D(c.IssuedOn)</td>
+                                <td><Due Days="c.DaysLeft(Today)" On="c.ExpiresOn" NoExpiry="true" /></td>
+                                <td>@if (c.ApprovedYN) { <span class="chip ok" title="@c.ApprovedBy @Fmt.D(c.ApprovedOn)">Verified</span> } else { <span class="chip info">Pending</span> }<div class="crumb"><span class="src">@(c.FromSharePoint ? "SharePoint" : "ECCM")</span>@if (c.EditedInEccmYN) { <span class="src" title="Details corrected by @c.EditedBy on @Fmt.Dt(c.EditedOn); the SharePoint load keeps them">edited in ECCM</span> }</div></td>
+                                <td class="files">
+                                    @foreach (var f in _files.Where(f => f.CredentialId == c.CredentialId))
+                                    {
+                                        if (CanOpen(f)) { <div><a href="/files/@f.FileId" target="_blank" title="@f.SourceFileName">@Short(f.SourceFileName)</a></div> }
+                                        else { <div class="crumb">@Short(f.SourceFileName) · no file right</div> }
+                                    }
+                                    @if (c.FileCount == 0) { <span class="crumb">—</span> }
+                                </td>
+                                <td><ItemNo Cred="c" />@if (Ua.CanCorrect(c) && _ed is null) { <div><button class="linkbtn" title="Correct variant, issuer, number, dates or remarks (admin or credential steward for this type and place)" @onclick="() => StartEdit(c)">Edit details</button></div> }</td>
+                            </tr>
+                            @if (_ed is not null && _ed.CredentialId == c.CredentialId)
+                            {
+                                var cats = EditCats(c);
+                                var bodies = EditBodies(c);
+                                var problem = EditProblem(c);
+                                <tr>
+                                    <td colspan="9">
+                                        <div class="crumb" style="margin-bottom:8px"><b>Edit CR-@c.CredentialId.ToString("000000") · @c.DocName</b> · correction by @(Ua.IsAdmin ? "admin" : "credential steward"), logged in the audit trail@(c.FromSharePoint ? " · SharePoint record: ECCM keeps these values on later loads, the PowerApp is not updated" : "")@(c.ApprovedYN ? (Ua.IsAdmin ? " · stays verified" : " · goes back to the Verification queue") : "")</div>
+                                        <div class="form">
+                                            @if (cats.Count > 0)
+                                            {
+                                                <div class="field"><label class="label">Variant <span class="req">*</span></label>
+                                                    <select @bind="_ed.CategoryId"><option value="0">—</option>@foreach (var k in cats) { <option value="@k.CategoryId">@k.CategoryName</option> }</select></div>
+                                            }
+                                            <div class="field @(cats.Count > 0 ? "" : "span2")"><label class="label">Issuer / certifying body</label>
+                                                <select @bind="_ed.BodyId"><option value="0">—</option>@foreach (var b in bodies) { <option value="@b.CertBodyId">@b.CertBodyName</option> }</select>
+                                                <span class="hint">Issuers linked to @c.DocCode in the <a class="linkbtn" href="/catalog">credential catalog</a></span></div>
+                                            <div class="field span2"><label class="label">Certificate number</label>
+                                                <input class="mono" @bind="_ed.Number" disabled="@(EditType(c)?.DataClass == "C4")" /></div>
+                                            <div class="field"><label class="label">Issued <span class="req">*</span></label><input type="date" @bind="_ed.IssuedOn" /></div>
+                                            <div class="field"><label class="label">Expires</label><input type="date" @bind="_ed.ExpiresOn" />
+                                                @if (EditValidity(c) is int m) { <span class="hint"><a class="linkbtn" @onclick="() => _ed.ExpiresOn = _ed.IssuedOn.AddMonths(m)">Issued + @m months</a></span> }</div>
+                                            <div class="field span2"><label class="label">Remarks</label><input @bind="_ed.Remarks" /></div>
+                                        </div>
+                                        <div class="btns" style="margin-top:10px">
+                                            <button class="btn sm primary" disabled="@(problem is not null || _busy)" title="@problem" @onclick="() => SaveEdit(c)">@(_busy ? "Saving…" : "Save")</button>
+                                            <button class="btn sm ghost" @onclick="() => _ed = null">Cancel</button>
+                                            @if (problem is not null) { <span class="crumb">@problem</span> }
+                                        </div>
+                                    </td>
+                                </tr>
+                            }
+                        }
+                        @if (_creds.Count == 0) { <tr><td colspan="9" class="empty">No credentials on file.</td></tr> }
+                    </tbody>
+                </table></div>
+            }
+            else if (_tab == "docs")
+            {
+                <div class="tbl"><table>
+                    <thead><tr><th>Document</th><th>Class</th><th>Size</th><th>Uploaded</th><th>By</th><th>Lifecycle</th><th></th></tr></thead>
+                    <tbody>
+                        @foreach (var f in _files)
+                        {
+                            <tr>
+                                <td>@f.SourceFileName<div class="crumb">@f.DocCode @f.CategoryName · @Fmt.Dash(f.CertificateNumber)</div></td>
+                                <td><span class="chip @Fmt.ClassChip(f.DataClass)">@f.DataClass</span></td>
+                                <td class="num">@Fmt.Size(f.SizeBytes)</td>
+                                <td class="num">@Fmt.D(f.CreatedOn)</td>
+                                <td>@Fmt.Dash(f.CreatedBy)</td>
+                                <td>@Fmt.Dash(f.LifecycleStatus) · <span>@Fmt.Dash(f.TierTarget)</span>@if (f.LegalHoldYN) { <span class="chip warn" style="margin-left:4px">Legal hold</span> }</td>
+                                <td>
+                                    @if (!CanOpen(f)) { <span class="lock">No file right</span> }
+                                    else if (string.Equals(f.TierTarget, "archive", StringComparison.OrdinalIgnoreCase)) { <span class="lock" title="Archived files take hours to restore">Archived</span> }
+                                    else { <a class="btn sm" href="/files/@f.FileId" target="_blank">Open</a> <a class="btn sm ghost" href="/files/@(f.FileId)?download=true">Download</a> }
+                                </td>
+                            </tr>
+                        }
+                        @if (_files.Count == 0) { <tr><td colspan="7" class="empty">No documents in Blob storage for this employee.</td></tr> }
+                    </tbody>
+                </table></div>
+                <div class="strip"><span>Files never move: path {doc_code}/{hr_id}/{item}/{file} in appeccmst/eccm-credentials · only the storage tier changes (Hot → Cold → Archive)</span></div>
+            }
+            else if (_tab == "role")
+            {
+                var exp = Expected();
+                <div class="tbl"><table>
+                    <thead><tr><th>Credential</th><th>Applies because</th><th>Requirement</th><th>Held</th><th>Expires</th><th>Status</th></tr></thead>
+                    <tbody>
+                        @foreach (var x in exp)
+                        {
+                            var held = current.Where(c => c.DocTypeId == x.Type.DocTypeId).OrderByDescending(c => c.ExpiresOn ?? DateTime.MaxValue).FirstOrDefault();
+                            var d = held?.DaysLeft(Today);
+                            <tr>
+                                <td><b>@x.Type.DocName</b><div class="crumb">@Fmt.Dash(x.Type.GroupName ?? x.Type.Family)</div></td>
+                                <td>@x.Rule.Label</td>
+                                <td><span class="chip @(x.Rule.Requirement == "REQUIRED" ? "info" : "neutral")">@x.Rule.Requirement.ToLowerInvariant()</span></td>
+                                <td>@(held is null ? "—" : held.Label)</td>
+                                <td><Due Days="d" On="held?.ExpiresOn" NoExpiry="@(held is not null)" /></td>
+                                <td>
+                                    @if (held is null) { <span class="chip @(x.Rule.Requirement == "REQUIRED" ? "bad" : "neutral")">@(x.Rule.Requirement == "REQUIRED" ? "Missing" : "Not held")</span> }
+                                    else if (d is < 0) { <span class="chip bad">Expired</span> }
+                                    else if (!held.ApprovedYN) { <span class="chip info">Waiting for verification</span> }
+                                    else { <span class="chip ok">Valid</span> }
+                                </td>
+                            </tr>
+                        }
+                        @if (exp.Count == 0) { <tr><td colspan="6" class="empty">No credential type in the catalog targets @(string.IsNullOrWhiteSpace(e.FunctionCode) && string.IsNullOrWhiteSpace(e.JobTitle) ? "this person (no job title / function from HR)" : $"{Fmt.Dash(e.JobTitle)} / {Fmt.Dash(e.FunctionCode)}") yet.</td></tr> }
+                    </tbody>
+                </table></div>
+                <div class="strip"><span>From the catalog “Applies to” rules (function from census customArea3: LAB / OPS / INSPECTOR …, job title from census jobTitle)</span></div>
+            }
+            else if (_tab == "flags")
+            {
+                <div class="pb"><div class="grid2e">
+                    <div class="stack"><h3>From HR (read-only)</h3><dl class="kv">
+                        <dt>HR id (SharePoint)</dt><dd>@e.HrId</dd>
+                        <dt>Census id (MDM)</dt><dd>@Fmt.Dash(e.MdmEmployeeId)</dd>
+                        <dt>Workday worker id</dt><dd>@Fmt.Dash(e.WorkdayWorkerId)</dd>
+                        <dt>Match</dt><dd>@e.MatchStatus</dd>
+                        <dt>Location</dt><dd>@e.Where (@Fmt.Dash(e.LocationCode))</dd>
+                        <dt>Country · region</dt><dd>@Fmt.Dash(e.CountryCode) · @Fmt.Dash(e.GeoRegion)</dd>
+                        <dt>State</dt><dd>@Fmt.Dash(e.StateKey)</dd>
+                        <dt>Work e-mail</dt><dd>@Fmt.Dash(e.WorkEmail)</dd>
+                        <dt>Job title</dt><dd>@Fmt.Dash(e.JobTitle)</dd>
+                        <dt>Function</dt><dd>@Fmt.Dash(e.FunctionCode)</dd>
+                        <dt>Department</dt><dd>@Fmt.Dash(e.Department)</dd>
+                        <dt>Active / left</dt><dd>@(e.ActiveYN ? "Active" : $"Left {Fmt.D(e.TerminationDate)}")</dd>
+                    </dl></div>
+                    <div class="stack"><h3>Programme flags</h3><dl class="kv">
+                        @foreach (var t in Ws.Members.FlagTypes)
+                        {
+                            var f = Ws.Members.Flag(e.EmployeeId, t.EmployeeFlagCode!);
+                            var on = f?.FlagYN == true;
+                            <dt>@t.FlagLabel</dt>
+                            <dd>
+                                <b>@(on ? "Yes" : "No")</b>
+                                <span class="crumb">@(f is null ? "never set" : f.SourceSystem == "ECCM" ? $"set in ECCM by {Fmt.Dash(f.ModifiedBy)} · {Fmt.D(f.ModifiedOn)}" : "from SharePoint")</span>
+                                @if (Ua.CanSetFlag(e, t.DocTypeId) && e.ActiveYN)
+                                {
+                                    <button class="btn sm @(on ? "ghost" : "")" style="margin-left:8px" disabled="@_busy" @onclick="() => SetFlag(t, !on)">@(on ? "Clear flag" : "Set flag")</button>
+                                }
+                            </dd>
+                        }
+                        <dt>IFIA</dt><dd>@(ifiaWhy ?? "Not expected") <span class="crumb">no flag: from Applies to, or holding one</span></dd>
+                        <dt>IFIA holder (SharePoint)</dt><dd>@(e.IfiaHolderYN ? $"Yes · {Fmt.D(e.IfiaDate)}" : "No")</dd>
+                        <dt>Privacy rule</dt><dd>@(_privacy?.RegionName ?? "Group baseline") · @(_privacy?.RuleStatus ?? "DRAFT")</dd>
+                        <dt>Retention</dt><dd>@(_privacy?.Retention ?? "Active + 3 y")</dd>
+                    </dl>
+                        <div class="crumb">A credential type with an employee flag (catalog) is a programme people are put in by hand. Flags still load from the SharePoint employees list during the parallel run; once a flag is set or cleared here, the loader never overwrites it.</div></div>
+                </div></div>
+            }
+            else
+            {
+                <div class="tbl"><table>
+                    <thead><tr><th>When</th><th>Event</th><th>Detail</th><th>By</th></tr></thead>
+                    <tbody>
+                        @foreach (var h in History())
+                        {
+                            <tr><td class="num">@Fmt.Dt(h.When)</td><td><span class="chip @h.Chip">@h.Event</span></td><td class="wrapt">@h.Detail</td><td>@Fmt.Dash(h.By)</td></tr>
+                        }
+                    </tbody>
+                </table></div>
+            }
+        </div>
+    }
+</section>
+
+@code {
+    [Parameter] public int Id { get; set; }
+    private EmpRow? _emp;
+    private List<CredRow> _creds = [];
+    private List<FileRow> _files = [];
+    private List<DocType> _types = [];
+    private List<AuditRow> _audit = [];
+    private List<(DateTime? RejectedOn, string? RejectedBy, string? Reason, string Label)> _rejected = [];
+    private PrivacyRule? _privacy;
+    private string _tab = "creds";
+    private List<AppliesRule> _rules = [];
+
+    private List<(DocType Type, AppliesRule Rule)> Expected() =>
+        _emp is null ? [] : Applicability.ExpectedFor(_emp, _types, _rules, t => Ws.Available(t, _emp));
+
+    protected override async Task LoadAsync()
+    {
+        _emp = await Repo.EmployeeAsync(Ua, Id);
+        if (_emp is null) return;
+        _creds = await Repo.EmployeeCredentialsAsync(Ua, Id);
+        _files = await Repo.EmployeeFilesAsync(Id);
+        _types = await Repo.DocTypesAsync();
+        _rules = await Repo.AppliesRulesAsync();
+        _audit = await Repo.AuditForEmployeeAsync(Id);
+        _rejected = await Repo.RejectedForEmployeeAsync(Id);
+        if (_creds.Any(Ua.CanCorrect))
+        {
+            _cats = await Repo.CategoriesAsync();
+            _typeBodies = await Repo.CertBodiesAsync();
+            _allBodies = await Repo.AllCertBodiesAsync();
+        }
+        try { _privacy = (await Repo.PrivacyRulesAsync()).FirstOrDefault(p => p.Covers(_emp.CountryCode)); } catch { _privacy = null; }
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!Loading && _emp?.EmployeeId != Id) { await RunAsync(LoadAsync); }
+    }
+
+    private bool _busy;
+
+    private async Task SetFlag(DocType t, bool on)
+    {
+        if (_emp is null || _busy) return;
+        _busy = true;
+        var name = _emp.Name;
+        if (await RunAsync(() => Repo.SetFlagAsync(_emp.EmployeeId, t.EmployeeFlagCode!, on, Ua.Upn)))
+        {
+            Toast.Show(on ? $"{name} is now flagged {t.FlagLabel}" : $"{t.FlagLabel} flag cleared for {name}");
+            await ReloadAsync();
+        }
+        _busy = false;
+    }
+
+    // ------------------------------------------------------------ correction of credential details (admin / steward in scope)
+    private sealed class CredEdit
+    {
+        public int CredentialId { get; set; }
+        public int CategoryId { get; set; }
+        public int BodyId { get; set; }
+        public string? Number { get; set; }
+        public DateTime IssuedOn { get; set; }
+        public DateTime? ExpiresOn { get; set; }
+        public string? Remarks { get; set; }
+    }
+    private CredEdit? _ed;
+    private List<DocCategory> _cats = [];
+    private List<CertBody> _typeBodies = [];
+    private List<CertBody> _allBodies = [];
+
+    private void StartEdit(CredRow c) => _ed = new CredEdit
+    {
+        CredentialId = c.CredentialId, CategoryId = c.CategoryId ?? 0, BodyId = c.CertBodyId ?? 0, Number = c.CertificateNumber,
+        IssuedOn = c.IssuedOn.Date, ExpiresOn = c.ExpiresOn?.Date, Remarks = c.Remarks
+    };
+
+    private DocType? EditType(CredRow c) => _types.FirstOrDefault(t => t.DocTypeId == c.DocTypeId);
+
+    private List<DocCategory> EditCats(CredRow c) =>
+        _cats.Where(k => k.DocTypeId == c.DocTypeId && (k.ActiveYN || k.CategoryId == c.CategoryId)).ToList();
+
+    /// <summary>Issuers linked to the type in the catalog, plus the current one if it is not linked.</summary>
+    private List<CertBody> EditBodies(CredRow c)
+    {
+        var list = _typeBodies.Where(b => b.DocTypeId == c.DocTypeId).GroupBy(b => b.CertBodyId).Select(g => g.First()).ToList();
+        if (c.CertBodyId is int cur && list.All(b => b.CertBodyId != cur) && _allBodies.FirstOrDefault(b => b.CertBodyId == cur) is { } b0) list.Add(b0);
+        return list.OrderBy(b => b.CertBodyName).ToList();
+    }
+
+    private int? EditValidity(CredRow c) =>
+        _cats.FirstOrDefault(k => k.CategoryId == _ed?.CategoryId)?.ValidityMonths ?? EditType(c)?.ValidityMonths;
+
+    private string? EditProblem(CredRow c) =>
+        _ed is null ? "Nothing to save"
+        : EditCats(c).Count > 0 && _ed.CategoryId == 0 ? "Pick a category"
+        : _ed.IssuedOn == default ? "Enter the issue date"
+        : _ed.ExpiresOn is not null && _ed.ExpiresOn < _ed.IssuedOn ? "Expiry is before the issue date"
+        : (_ed.Number?.Trim().Length ?? 0) > 40 ? "Certificate number is longer than 40 characters"
+        : (_ed.Remarks?.Trim().Length ?? 0) > 255 ? "Remarks are longer than 255 characters"
+        : null;
+
+    private async Task SaveEdit(CredRow c)
+    {
+        if (!Ua.CanCorrect(c) || _ed is null || _emp is null || _busy || EditProblem(c) is not null) return;
+        var ed = _ed;
+        var type = EditType(c);
+        var dc = type?.DataClass ?? "C2";
+        int? cat = EditCats(c).Count == 0 ? null : ed.CategoryId;
+        int? body = ed.BodyId == 0 ? null : ed.BodyId;
+        var number = dc == "C4" || string.IsNullOrWhiteSpace(ed.Number) ? null : ed.Number.Trim();
+        var remarks = string.IsNullOrWhiteSpace(ed.Remarks) ? null : ed.Remarks.Trim();
+
+        string? CatName(int? id) => id is null ? null : _cats.FirstOrDefault(k => k.CategoryId == id)?.CategoryName ?? id.ToString();
+        string? BodyName(int? id) => id is null ? null : _allBodies.FirstOrDefault(b => b.CertBodyId == id)?.CertBodyName ?? id.ToString();
+        var changes = new List<string>();
+        void Diff(string what, string? before, string? after)
+        {
+            if (!string.Equals(before ?? "", after ?? "", StringComparison.Ordinal)) changes.Add($"{what} {Fmt.Dash(before)} → {Fmt.Dash(after)}");
+        }
+        Diff("category", CatName(c.CategoryId), CatName(cat));
+        Diff("issuer", c.CertBodyName ?? BodyName(c.CertBodyId), BodyName(body));
+        Diff("number", c.CertificateNumber is null ? null : Fmt.Mask(c.CertificateNumber, dc), number is null ? null : Fmt.Mask(number, dc));
+        Diff("issued", Fmt.D(c.IssuedOn), Fmt.D(ed.IssuedOn));
+        Diff("expires", Fmt.D(c.ExpiresOn), Fmt.D(ed.ExpiresOn));
+        Diff("remarks", c.Remarks, remarks);
+        if (!string.Equals(c.CertificateNumber ?? "", number ?? "", StringComparison.Ordinal) && changes.All(x => !x.StartsWith("number ")))
+            changes.Add("number changed");                                   // masked values look the same
+        if (changes.Count == 0) { _ed = null; Toast.Show("No changes"); return; }
+
+        var reverify = c.ApprovedYN && !Ua.IsAdmin;                         // steward correction of a verified record: verify again
+        _busy = true;
+        var empId = _emp.EmployeeId;
+        var ok = await RunAsync(async () =>
+        {
+            if (cat != c.CategoryId || ed.IssuedOn.Date != c.IssuedOn.Date)
+            {
+                var dup = await Repo.FindDuplicateAsync(empId, c.DocTypeId, cat, ed.IssuedOn, c.CredentialId);
+                if (dup is not null)
+                    throw new InvalidOperationException($"CR-{dup.CredentialId:000000} already has this type, variant and issue date for this person.");
+            }
+            var n = await Repo.UpdateCredentialDetailsAsync(c.CredentialId, cat, body, number, ed.IssuedOn, ed.ExpiresOn, remarks, Ua.Upn, reverify);
+            if (n == 0) throw new InvalidOperationException("The credential was removed or rejected meanwhile; nothing was changed.");
+            await Repo.AuditAsync(Ua.Upn, "CRED_EDIT", "credential", c.CredentialId.ToString(), empId,
+                $"CR-{c.CredentialId:000000} · {c.Label}: {string.Join("; ", changes)}{(reverify ? " · back to verification" : "")}");
+        });
+        _busy = false;
+        if (ok)
+        {
+            _ed = null;
+            Toast.Show($"CR-{c.CredentialId:000000} updated · {string.Join("; ", changes)}{(reverify ? " · sent back for verification" : "")}");
+            await ReloadAsync();
+        }
+    }
+
+    private bool CanOpen(FileRow f) => Ua.CanViewFiles(f);
+    private static string Short(string s) => s.Length > 28 ? s[..25] + "…" : s;
+    private static string DimCss(bool flagged, ProgrammeStatus s) => !flagged ? "" : s.Outcome == Outcome.Dnu ? "bad" : s.Outcome == Outcome.Rst ? "warn" : "";
+
+    private sealed record Hist(DateTime? When, string Event, string Detail, string? By, string Chip);
+
+    private IEnumerable<Hist> History()
+    {
+        var list = new List<Hist>();
+        foreach (var c in _creds)
+        {
+            list.Add(new(c.CreatedOn, "Added", $"{c.Label} {c.CertificateNumber} · issued {Fmt.D(c.IssuedOn)}, expires {Fmt.D(c.ExpiresOn)} ({(c.FromSharePoint ? "SharePoint" : "ECCM")})", c.CreatedBy, "neutral"));
+            if (c.ApprovedYN && c.ApprovedOn is not null) list.Add(new(c.ApprovedOn, "Verified", c.Label, c.ApprovedBy, "ok"));
+            if (c.ExpiresOn is not null && c.ExpiresOn < Today) list.Add(new(c.ExpiresOn, "Expired", c.Label, "System", "bad"));
+        }
+        foreach (var r in _rejected) list.Add(new(r.RejectedOn, "Rejected", $"{r.Label}: {r.Reason}", r.RejectedBy, "bad"));
+        foreach (var a in _audit.Where(a => a.Action is not "CRED_APPROVE" and not "CRED_REJECT"))
+            list.Add(new(a.EventUtc, a.Action switch { "FILE_VIEW" => "Document opened", "CRED_ADD" => "Entered in ECCM", "FILE_UPLOAD" => "Uploaded", "FLAG_ON" => "Flag set", "FLAG_OFF" => "Flag cleared", "CRED_EDIT" => "Details corrected", _ => a.Action }, a.Detail ?? "", a.Principal, "info"));
+        return list.OrderByDescending(h => h.When ?? DateTime.MinValue);
+    }
+}

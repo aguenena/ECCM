@@ -1,0 +1,72 @@
+@page "/reports"
+@inject ShipmentRepository Ships
+
+<PageTitle>ECCM · Reports</PageTitle>
+
+<section class="wrap">
+    <div class="head">
+        <div><h1>Compliance dashboard · network</h1><p>Phase 1 programmes · live from ECCM · @Vs.Label · counts only, never C3 / C4 detail (Power BI reads the eccm views the same way)</p></div>
+        <div class="btns">
+            <a class="btn" href="/export/credentials.csv?scope=@Uri.EscapeDataString(Vs.Value)" target="_blank">Export credentials</a>
+            <a class="btn" href="/export/employees.csv?scope=@Uri.EscapeDataString(Vs.Value)" target="_blank">Export employees</a>
+        </div>
+    </div>
+    <PageStatus Loading="Loading" Error="@Error" />
+
+    @if (!Loading && Error is null)
+    {
+        var people = Ws.People().Where(p => p.Outcome is not null).ToList();
+        var total = people.Count;
+        <div class="grid3">
+            @foreach (var o in new[] { Outcome.Ok, Outcome.Rst, Outcome.Dnu })
+            {
+                var n = people.Count(p => p.Outcome == o);
+                <div class="typecard"><div class="top-row"><Badge Outcome="o" /><span class="crumb mono">@(Fmt.Pct(n, total))</span></div><div><div class="big num">@Fmt.N(n)</div><div class="sub">of @Fmt.N(total) people in DG and IFIA programmes</div></div></div>
+            }
+        </div>
+        <div class="grid2">
+            <div class="panel"><div class="ph"><h2>By region and country</h2></div><div class="tbl"><table>
+                <thead><tr><th>Region · country</th><th class="r">People</th><th>Status</th><th class="r">Not eligible</th><th class="r">At risk</th><th class="r">DG shipments 30 d</th></tr></thead>
+                <tbody>
+                    @foreach (var g in people.GroupBy(p => (p.Emp.GeoRegion ?? "—", p.Emp.CountryCode ?? "—")).OrderBy(g => g.Key.Item1).ThenByDescending(g => g.Count()))
+                    {
+                        var ok = g.Count(p => p.Outcome == Outcome.Ok); var rst = g.Count(p => p.Outcome == Outcome.Rst); var dnu = g.Count(p => p.Outcome == Outcome.Dnu); var all = g.Count();
+                        <tr><td>@g.Key.Item1 · @g.Key.Item2</td><td class="num r">@all</td>
+                            <td><div class="bar" role="img" aria-label="@ok eligible, @rst at risk, @dnu not eligible"><span class="a" style="width:@(Fmt.W(Fmt.Share(ok, all)))"></span><span class="r" style="width:@(Fmt.W(Fmt.Share(rst, all)))"></span><span class="d" style="width:@(Fmt.W(Fmt.Share(dnu, all)))"></span></div></td>
+                            <td class="num r">@dnu</td><td class="num r">@rst</td><td class="num r">@(_ships.Count(s => s.CountryCode == g.Key.Item2))</td></tr>
+                    }
+                    <tr><td><b>Total</b></td><td class="num r"><b>@total</b></td><td></td><td class="num r"><b>@(people.Count(p => p.Outcome == Outcome.Dnu))</b></td><td class="num r"><b>@(people.Count(p => p.Outcome == Outcome.Rst))</b></td><td class="num r"><b>@_ships.Count</b></td></tr>
+                </tbody>
+            </table></div></div>
+            <div class="panel"><div class="ph"><h2>Certificates by programme</h2></div><div class="tbl"><table>
+                <thead><tr><th>Programme</th><th class="r">Valid</th><th class="r">Expired</th><th class="r">No file</th><th>Share valid</th></tr></thead>
+                <tbody>
+                    @foreach (var g in Ws.Current.Where(c => c.EmployeeActiveYN).GroupBy(c => $"{c.DocCode} · {c.CategoryName}").OrderBy(g => g.Key))
+                    {
+                        var v = g.Count(c => c.ExpiresOn is null || c.ExpiresOn >= Today); var x = g.Count() - v;
+                        <tr><td>@g.Key</td><td class="num r">@v</td><td class="num r">@x</td><td class="num r">@(g.Count(c => c.FileCount == 0))</td>
+                            <td><div class="bar"><span class="a" style="width:@(Fmt.W(Fmt.Share(v, v + x)))"></span><span class="d" style="width:@(Fmt.W(Fmt.Share(x, v + x)))"></span></div></td></tr>
+                    }
+                </tbody>
+            </table></div><div class="strip"><span>Current credential per employee, type and variant · active employees · from eccm.v_employee_current_credential</span></div></div>
+        </div>
+        <div class="panel"><div class="ph"><h2>By location</h2><span class="crumb">top 25 by people in programmes</span></div><div class="tbl"><table>
+            <thead><tr><th>Location</th><th class="r">DG shippers</th><th class="r">DG eligible</th><th class="r">IFIA expected</th><th class="r">IFIA valid</th><th class="r">Not eligible</th></tr></thead>
+            <tbody>
+                @foreach (var g in people.GroupBy(p => p.Emp.LocationName ?? "—").OrderByDescending(g => g.Count()).Take(25))
+                {
+                    var dg = g.Where(p => Ws.InProgramme("DG", p.Emp)).Select(p => Ws.Rules.Programme("DG", Ws.CurrentOf(p.Emp.EmployeeId))).ToList();
+                    var ifia = g.Where(p => Ws.InProgramme("IFIA", p.Emp)).Select(p => Ws.Rules.Programme("IFIA", Ws.CurrentOf(p.Emp.EmployeeId))).ToList();
+                    <tr><td>@g.Key</td><td class="num r">@dg.Count</td><td class="num r">@(dg.Count(s => s.Outcome != Outcome.Dnu))</td><td class="num r">@ifia.Count</td><td class="num r">@(ifia.Count(s => s.Outcome != Outcome.Dnu))</td><td class="num r">@(g.Count(p => p.Outcome == Outcome.Dnu))</td></tr>
+                }
+            </tbody>
+        </table></div></div>
+    }
+</section>
+
+@code {
+    private List<ShipmentRow> _ships = [];
+    protected override async Task LoadAsync() =>
+        _ships = (await Ships.ListAsync(Ua)).Where(s => s.ShipDate >= Today.AddDays(-30) && Vs.Includes(s.GeoRegion, s.CountryCode, s.LocationCode)).ToList();
+    protected override Task OnScopeChangedAsync() => LoadAsync();
+}

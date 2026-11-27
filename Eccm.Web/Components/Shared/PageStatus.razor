@@ -1,0 +1,14 @@
+@* Loading / error band shown at the top of a page. *@
+@if (Error is not null)
+{
+    <div class="note bad"><div><b>Could not load ECCM data</b> @Error</div></div>
+}
+else if (Loading)
+{
+    <p class="empty">Loading from AmSpecApps…</p>
+}
+
+@code {
+    [Parameter] public bool Loading { get; set; }
+    [Parameter] public string? Error { get; set; }
+}

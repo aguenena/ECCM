@@ -1,0 +1,21 @@
+@page "/error"
+@attribute [AllowAnonymous]
+@attribute [ExcludeFromInteractiveRouting]
+@using System.Diagnostics
+
+<PageTitle>ECCM · Error</PageTitle>
+
+<section class="wrap">
+    <div class="head"><div><h1>Something went wrong</h1><p>The error was logged. Try again, or send the request id below to the ECCM admin.</p></div></div>
+    <div class="note bad"><div><b>Request id</b> <span class="mono">@RequestId</span></div></div>
+</section>
+
+@code {
+    [CascadingParameter] private HttpContext? HttpContext { get; set; }
+    private string? RequestId { get; set; }
+    protected override Task OnInitializedAsync()
+    {
+        RequestId = Activity.Current?.Id ?? HttpContext?.TraceIdentifier;
+        return Task.CompletedTask;
+    }
+}
