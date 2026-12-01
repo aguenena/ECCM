@@ -10,7 +10,7 @@ param([switch]$SkipRelease, [switch]$SkipPush, [switch]$SkipGuides, [switch]$Ski
 $release = @{
     Version    = '0.3.1'
     Title      = 'Manager grants: rolled-out types only'
-    CommitBody = 'Users & scope, managers (non-admins): no "All types" grant (ECCM admins only); credential types offered only when active, in a live roll-out phase and not confidential (C4 / confidential group); a credential group only when every active type in it is live and none is confidential; new grants start with no type picked; Save re-checks every rule on the server. SQL: 14 (release notes).'
+    CommitBody = 'Users & scope, managers (non-admins): no All-types grant (ECCM admins only); credential types offered only when active, in a live roll-out phase and not confidential (C4 / confidential group); a credential group only when every active type in it is live and none is confidential; new grants start with no type picked; Save re-checks every rule on the server. SQL: 14 (release notes).'
     BeforeSql  = @()
     NotesSql   = '14_eccm_release_0.3.1_notes.sql'
 }
