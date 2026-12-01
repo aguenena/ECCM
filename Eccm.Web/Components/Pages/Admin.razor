@@ -111,10 +111,10 @@
                                 }
                             </div>
                         }
-                        <div class="field"><label class="label">Documents</label><select @bind="_what"><option value="0">All types</option>
+                        <div class="field"><label class="label">Documents</label><select @bind="_what">@if (Ua.IsAdmin || _what == "0") { <option value="0">All types</option> } else { <option value="">— pick —</option> }
                             @foreach (var g in GrantGroups) { <option value="@("G:" + g.GroupCode)">@($"Group · {g.GroupName}{(g.ConfidentialYN ? " (confidential)" : "")}")</option> }
                             @foreach (var d in GrantTypes) { <option value="@("T:" + d.DocTypeId)">@($"{d.DocName}{(d.GroupName is null ? "" : " · " + d.GroupName)}")</option> }
-                        </select><span class="hint">types of live roll-out phases · group = every type in it, now and later</span></div>
+                        </select><span class="hint">@(Ua.IsAdmin ? "types of live roll-out phases · group = every type in it, now and later" : "types you cover that are in a live roll-out phase · a group only when all its types are live · no confidential types")</span></div>
                         <div class="field"><label class="label">&nbsp;</label><label class="crumb"><input type="checkbox" @bind="_edit.EditYN"> add / edit</label></div>
                         <div class="field"><label class="label">&nbsp;</label><label class="crumb" title="May approve / reject credentials of this type in this scope (never their own upload or own record)"><input type="checkbox" @bind="_edit.ApproveYN"> verify (approver)</label></div>
                         <div class="field"><label class="label">&nbsp;</label><label class="crumb"><input type="checkbox" @bind="_edit.FilesYN"> open documents</label></div>
@@ -123,7 +123,7 @@
                         <div class="field"><label class="label">Valid to</label><input type="date" @bind="_edit.ValidTo"><span class="hint">cover / contractor</span></div>
                         <div class="field" style="min-width:220px"><label class="label">Reason</label><input @bind="_edit.GrantReason" placeholder="e.g. DG Help Desk"></div>
                         <div class="field"><label class="label">&nbsp;</label><label class="crumb"><input type="checkbox" @bind="_edit.ActiveYN"> active</label></div>
-                        <button class="btn primary" disabled="@(string.IsNullOrWhiteSpace(_edit.Principal) || (_edit.ScopeLevel != "ALL" && string.IsNullOrWhiteSpace(_edit.ScopeValue)))" @onclick="Save">Save</button>
+                        <button class="btn primary" disabled="@(string.IsNullOrWhiteSpace(_edit.Principal) || (!Ua.IsAdmin && _what is "" or "0") || (_edit.ScopeLevel != "ALL" && string.IsNullOrWhiteSpace(_edit.ScopeValue)))" @onclick="Save">Save</button>
                         <button class="btn ghost" @onclick="() => _edit = null">Cancel</button>
                     </div>
                 </div>
@@ -259,9 +259,17 @@
         : _locations.Where(l => _mgrOffices.Contains(l.LocationCode) || string.Equals(l.LocationCode, _edit?.ScopeValue, StringComparison.OrdinalIgnoreCase));
 
     // only credential types of a live roll-out phase (and the groups holding one); the grant's current choice always stays listed
-    private IEnumerable<DocType> GrantTypes => _types.Where(d => Ws.Rollout.InLivePhase(d.DocTypeId) || _what == "T:" + d.DocTypeId);
+    // managers (non-admins): only what a manager covers - never confidential (C4) types or groups - and, for a group, only when every
+    // active type in it is live, so the grant can't reach a type that is not rolled out yet
+    private IEnumerable<DocType> GrantTypes => _types.Where(d => _what == "T:" + d.DocTypeId
+        || (Ws.Rollout.InLivePhase(d.DocTypeId) && (Ua.IsAdmin || (d.ActiveYN && !Confidential(d)))));
     private IEnumerable<DocGroup> GrantGroups => _groups.Where(g => _what == "G:" + g.GroupCode
-        || _types.Any(d => string.Equals(d.GroupCode, g.GroupCode, StringComparison.OrdinalIgnoreCase) && Ws.Rollout.InLivePhase(d.DocTypeId)));
+        || (Ua.IsAdmin
+            ? TypesOf(g).Any(d => Ws.Rollout.InLivePhase(d.DocTypeId))
+            : !g.ConfidentialYN && g.DataClass != "C4" && TypesOf(g).Any() && TypesOf(g).All(d => Ws.Rollout.InLivePhase(d.DocTypeId) && !Confidential(d))));
+    private IEnumerable<DocType> TypesOf(DocGroup g) => _types.Where(d => d.ActiveYN && string.Equals(d.GroupCode, g.GroupCode, StringComparison.OrdinalIgnoreCase));
+    private bool Confidential(DocType d) => d.DataClass == "C4"
+        || _groups.Any(g => g.ConfidentialYN && string.Equals(g.GroupCode, d.GroupCode, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>What a manager may grant: steward / viewer, at one of their offices, a rolled-out type, never sensitive, never to themselves.</summary>
     private string? GrantProblem(UserRight e)
@@ -271,8 +279,15 @@
         if (e.RoleCode is not ("STEWARD" or "VIEWER")) return "Managers can grant steward or viewer only";
         if (e.ScopeLevel != "LOCATION" || e.ScopeValue is null || !_myOffices.Contains(e.ScopeValue)) return "Pick one of your offices";
         if (e.SensitiveYN) return "Sensitive (C4 / confidential) access is granted by ECCM admins only";
-        if (e.DocTypeId is int t && !Ws.Rollout.InLivePhase(t)) return "That credential type is not rolled out yet";
-        if (e.GroupCode is string g && !GrantGroups.Any(x => x.GroupCode == g)) return "That credential group is not rolled out yet";
+        if (e.DocTypeId is null && e.GroupCode is null) return "Pick a credential type or group (all types is for ECCM admins)";
+        if (e.DocTypeId is int t)
+        {
+            if (!Ws.Rollout.InLivePhase(t)) return "That credential type is not rolled out yet";
+            if (_types.FirstOrDefault(d => d.DocTypeId == t) is not { } dt || Confidential(dt)) return "Confidential credential types are granted by ECCM admins only";
+        }
+        if (e.GroupCode is string g && _groups.FirstOrDefault(x => x.GroupCode == g) is var grp
+            && (grp is null || grp.ConfidentialYN || grp.DataClass == "C4" || !TypesOf(grp).Any() || !TypesOf(grp).All(d => Ws.Rollout.InLivePhase(d.DocTypeId) && !Confidential(d))))
+            return "That credential group has types that are not rolled out yet or are confidential: pick a credential type";
         if (e.RightsId != 0 && _rights.FirstOrDefault(r => r.RightsId == e.RightsId) is { } was && !CanEditRight(was)) return "You can't change that grant";
         return null;
     }
@@ -310,7 +325,7 @@
         _cfgAdmin = Ws.Cfg.GetValueOrDefault("ENTRA_ADMIN_GROUP_ID") ?? "";
     }
 
-    private void New() { if (!Allowed) return; _edit = new UserRight { PrincipalType = "USER", RoleCode = "STEWARD", ScopeLevel = "LOCATION", FilesYN = true, ActiveYN = true }; _what = "0"; _tab = "rights"; _mgrOffices.Clear(); _allOffices = false; }
+    private void New() { if (!Allowed) return; _edit = new UserRight { PrincipalType = "USER", RoleCode = "STEWARD", ScopeLevel = "LOCATION", FilesYN = true, ActiveYN = true }; _what = Ua.IsAdmin ? "0" : ""; _tab = "rights"; _mgrOffices.Clear(); _allOffices = false; }
 
     private async Task EditRight(UserRight r)
     {
