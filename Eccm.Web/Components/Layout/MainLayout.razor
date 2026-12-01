@@ -61,31 +61,32 @@
                 <NavBtn Href="/site-requirements" Text="Site requirements" Icon="matrix" Tag="P2" />
                 <NavBtn Href="/reports" Text="Reports" Icon="reports" />
             </div>
-            <div class="grp">
-                <div class="label">Reference</div>
-                <NavBtn Href="/catalog" Text="Credential catalog" Icon="catalog" />
-                <NavBtn Href="/privacy" Text="Privacy rules" Icon="privacy" />
-            </div>
-            @* ECCM 0.2.0: Admin only for ECCM_App_Admins (same items as LEMS / W&M); managers and grant holders who may delegate,
-               or who hold a delegation, see Delegations alone. The pages check again (AdminPolicy / own rows only). *@
-            @if (Ws.User.IsAdmin)
+            @* Reference: admins; stewards with CATALOG_EDIT see the catalog (edit their own types only); Privacy officers see Privacy rules *@
+            @if (Ws.User.CanSeeCatalog || Ws.User.CanEditPrivacy)
             {
                 <div class="grp">
-                    <div class="label">Admin</div>
-                    <NavBtn Href="/admin" Text="Users & scope" Icon="admin" Exact="true" />
-                    <NavBtn Href="/admin/sign-ins" Text="Sign-in log" Icon="signin" />
-                    <NavBtn Href="/delegations" Text="Delegations" Icon="delegate" />
-                    <NavBtn Href="/rollout" Text="Rollout phases" Icon="matrix" />
-                    <NavBtn Href="/admin/releases" Text="Release log" Icon="release" />
-                    <NavBtn Href="/sync" Text="Sync status" Icon="sync" />
-                    <NavBtn Href="/about" Text="How it's built" Icon="arch" />
+                    <div class="label">Reference</div>
+                    @if (Ws.User.CanSeeCatalog) { <NavBtn Href="/catalog" Text="Credential catalog" Icon="catalog" /> }
+                    @if (Ws.User.CanEditPrivacy) { <NavBtn Href="/privacy" Text="Privacy rules" Icon="privacy" /> }
                 </div>
             }
-            else if (CanSeeDelegations)
+            @* Admin section: System Admin (tier 0) sees every item; ECCM Admin sees Users & scope, Delegations and Rollout phases;
+               managers (team, area, regional, branch) see Users & scope and Delegations; other delegators see Delegations.
+               The pages check again (SystemAdminPolicy / AdminPolicy / CanManageGrants / own rows only). *@
+            @if (Ws.User.IsAdmin || Ws.User.CanManageGrants || CanSeeDelegations)
             {
                 <div class="grp">
                     <div class="label">Admin</div>
+                    @if (Ws.User.CanManageGrants) { <NavBtn Href="/admin" Text="Users & scope" Icon="admin" Exact="true" /> }
+                    @if (Ws.User.IsSystemAdmin) { <NavBtn Href="/admin/sign-ins" Text="Sign-in log" Icon="signin" /> }
                     <NavBtn Href="/delegations" Text="Delegations" Icon="delegate" />
+                    @if (Ws.User.IsAdmin) { <NavBtn Href="/rollout" Text="Rollout phases" Icon="matrix" /> }
+                    @if (Ws.User.IsSystemAdmin)
+                    {
+                        <NavBtn Href="/admin/releases" Text="Release log" Icon="release" />
+                        <NavBtn Href="/sync" Text="Sync status" Icon="sync" />
+                        <NavBtn Href="/about" Text="How it's built" Icon="arch" />
+                    }
                 </div>
             }
             <div class="grp">
@@ -145,7 +146,7 @@
 
     /// <summary>Non-admins: managers (own team or a delegated one), a grant they may delegate (role DELEGATE, own user grant,
     /// not itself a delegation) or one delegated to them.</summary>
-    private bool CanSeeDelegations => Ws.User.IsManager || Ws.User.Rights.Any(r => r.DelegatedFrom is not null
+    private bool CanSeeDelegations => Ws.User.IsAdmin || Ws.User.IsManager || Ws.User.Rights.Any(r => r.DelegatedFrom is not null
                                                               || (r.CanDelegate && r.PrincipalType == "USER"
                                                                   && string.Equals(r.Principal, Ws.User.Upn, StringComparison.OrdinalIgnoreCase)));
     private List<Workspace.NavGroup> _nav = [];

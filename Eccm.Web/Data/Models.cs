@@ -302,6 +302,8 @@ public sealed class UserRight
     public bool CanViewFile { get; set; }
     public bool CanViewSensitive { get; set; }
     public bool CanEditCatalog { get; set; }
+    /// <summary>v_user_rights_effective.can_admin_privacy (role permission PRIVACY_ADMIN).</summary>
+    public bool CanAdminPrivacy { get; set; }
     public bool CanEditSiteReq { get; set; }
     public bool CanExport { get; set; }
     /// <summary>Role allows DELEGATE (v_user_rights_effective.can_delegate): may name a backup for this grant (Admin > Delegations).</summary>

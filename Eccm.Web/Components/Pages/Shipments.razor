@@ -11,7 +11,7 @@
     <PageStatus Loading="Loading" Error="@Error" />
     @if (!Loading && !Ws.ShipmentsEnabled)
     {
-        <div class="note warn"><div><b>DG shipments are switched off</b> The shipment module (F 101 checklist) is a feature of DG credentials and is switched off@(Ws.Rollout.Feature(Rollout.DgShipments)?.EnabledYN == true ? " here (DG is not rolled out in the selected scope)" : "") · <a class="linkbtn" href="/catalog">Credential catalog</a> → DG → Feature.</div></div>
+        <div class="note warn"><div><b>DG shipments are switched off</b> The shipment module (F 101 checklist) is a feature of DG credentials and is switched off@(Ws.Rollout.Feature(Rollout.DgShipments)?.EnabledYN == true ? " here (DG is not rolled out in the selected scope)" : "") · @if (Ua.CanSeeCatalog) { <a class="linkbtn" href="/catalog">Credential catalog</a> } else { <span>Credential catalog</span> } → DG → Feature.</div></div>
     }
 
     @if (!Loading && Ws.ShipmentsEnabled)

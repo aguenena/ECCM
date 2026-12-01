@@ -1,5 +1,4 @@
 @page "/admin"
-@attribute [Authorize(Policy = EccmRoles.AdminPolicy)]
 @inject AdminRepository AdminRepo
 @inject CurrentUser Me
 
@@ -7,28 +6,58 @@
 
 <section class="wrap">
     <div class="head">
-        <div><h1>Users &amp; scope</h1><p>Admins = Entra group ECCM_App_Admins · each grant = ROLE (steward, viewer, eligibility, privacy) × WHERE (all, geo, country, region, state, location, terminal) × WHAT (credential type, credential group or all) · managers and the employee themselves get access automatically</p></div>
-        <div class="btns"><button class="btn @(_tab == "rights" ? "primary" : "")" @onclick='() => _tab = "rights"'>Grants</button><button class="btn @(_tab == "managers" ? "primary" : "")" @onclick='() => _tab = "managers"'>Managers</button><button class="btn @(_tab == "audit" ? "primary" : "")" @onclick='() => _tab = "audit"'>Audit log</button><button class="btn" @onclick="New">Add grant</button></div>
+        <div><h1>Users &amp; scope</h1>@if (!Ua.IsAdmin) { <p>Grants at the offices under you: steward or viewer for the credential types now rolled out · you never grant yourself · ECCM admins handle wider scopes</p> } else { <p>Admins = Entra group ECCM_App_Admins · each grant = ROLE (steward, viewer, eligibility, privacy) × WHERE (all, geo, country, region, state, location, terminal) × WHAT (credential type, credential group or all) · managers and the employee themselves get access automatically</p> }</div>
+        <div class="btns">
+            <button class="btn @(_tab == "rights" ? "primary" : "")" @onclick='() => _tab = "rights"'>Grants</button>
+            @if (Allowed) { <button class="btn" @onclick="New">Add grant</button> }
+            <button class="btn @(_tab == "managers" ? "primary" : "")" @onclick='() => _tab = "managers"'>Managers</button>
+            @if (Ua.IsAdmin) { <button class="btn @(_tab == "audit" ? "primary" : "")" @onclick='() => _tab = "audit"'>Audit log</button> }
+        </div>
     </div>
     <PageStatus Loading="Loading" Error="@Error" />
 
-    @if (!Loading && Error is null)
+    @if (!Loading && Error is null && !Allowed)
+    {
+        <div class="note info"><div><b>Not available</b> Users &amp; scope is for ECCM admins and managers.</div></div>
+    }
+    else if (!Loading && Error is null)
     {
         if (_tab == "managers")
         {
-            <div class="panel"><div class="ph"><h2>Managers (automatic)</h2><span class="crumb">eccm.map_manager_access · cfg MANAGER_SCOPE = @(Ws.Cfg.GetValueOrDefault("MANAGER_SCOPE") ?? "HR_CHAIN") · depth @(Ws.Cfg.GetValueOrDefault("MANAGER_CHAIN_MAX_DEPTH") ?? "0") (0 = all levels) · approve @(Ws.Cfg.GetValueOrDefault("MANAGER_CAN_APPROVE_YN") ?? "1")</span></div><div class="tbl"><table>
-                <thead><tr><th>Manager</th><th>Via</th><th class="r">Team</th></tr></thead>
+            var mgrs = FilteredManagers.ToList();
+            <div class="panel"><div class="pb filters">
+                <div class="field" style="min-width:240px"><label class="label">Manager</label><input @bind="_mQ" @bind:event="oninput" placeholder="Name or UPN"></div>
+                <div class="field" style="min-width:220px"><label class="label">Job title</label>
+                    <select @bind="_mJob"><option value="">All</option>@foreach (var j in ScopedManagers.Select(m => m.JobTitle).OfType<string>().Distinct().Order()) { <option value="@j">@j</option> }</select></div>
+                <div class="field" style="min-width:200px"><label class="label">Location</label>
+                    <select @bind="_mLoc"><option value="">All</option>@foreach (var l in ScopedManagers.Where(m => m.LocationCode is not null).GroupBy(m => m.LocationCode!).Select(g => g.First()).OrderBy(m => m.LocationName ?? m.LocationCode)) { <option value="@l.LocationCode">@($"{l.LocationName ?? l.LocationCode} ({l.LocationCode})")</option> }</select></div>
+                <div class="field"><label class="label">Region</label>
+                    <select @bind="_mReg"><option value="">All</option>@foreach (var r in ScopedManagers.Select(m => m.RegionCode).OfType<string>().Distinct().Order()) { <option value="@r">@r</option> }</select></div>
+                <div class="field"><label class="label">Country</label>
+                    <select @bind="_mCty"><option value="">All</option>@foreach (var c in ScopedManagers.Select(m => m.CountryCode).OfType<string>().Distinct().Order()) { <option value="@c">@c</option> }</select></div>
+                <div class="field"><label class="label">Via</label>
+                    <select @bind="_mVia"><option value="">All</option><option value="HR_CHAIN">HR reporting line</option><option value="BRANCH_MANAGER">Branch manager</option></select></div>
+                <div class="field"><label class="label">&nbsp;</label><button class="btn ghost" @onclick="ClearManagerFilters">Clear</button></div>
+            </div></div>
+            <div class="panel"><div class="ph"><h2>Managers (automatic)</h2><span class="crumb">@(Ua.IsAdmin ? "" : "in your scope · ")@(Vs.IsAll ? "" : Vs.Label + " · ")eccm.map_manager_access · cfg MANAGER_SCOPE = @(Ws.Cfg.GetValueOrDefault("MANAGER_SCOPE") ?? "HR_CHAIN") · depth @(Ws.Cfg.GetValueOrDefault("MANAGER_CHAIN_MAX_DEPTH") ?? "0") (0 = all levels) · approve @(Ws.Cfg.GetValueOrDefault("MANAGER_CAN_APPROVE_YN") ?? "1")</span></div><div class="tbl"><table>
+                <thead><tr><th>Manager</th><th>Job title</th><th>Location</th><th>Region</th><th>Country</th><th>Via</th><th class="r">Team</th></tr></thead>
                 <tbody>
-                    @foreach (var m in _managers.Take(_showMgr))
+                    @foreach (var m in mgrs.Take(_showMgr))
                     {
-                        <tr><td>@m.Principal</td><td><span class="chip neutral">@(m.Via == "HR_CHAIN" ? "HR reporting line" : "Branch manager")</span></td><td class="num r">@m.Team</td></tr>
+                        <tr><td>@if (m.EmployeeId is int eid && Ua.CanSeeEmployee(eid)) { <a class="linkbtn" href="/employees/@eid">@(m.Name ?? m.Principal)</a> } else { <span>@(m.Name ?? m.Principal)</span> }<div class="crumb">@m.Principal</div></td>
+                            <td>@Fmt.Dash(m.JobTitle)</td>
+                            <td>@(m.LocationCode is null ? "—" : $"{m.LocationName ?? m.LocationCode} ({m.LocationCode})")</td>
+                            <td>@Fmt.Dash(m.RegionCode)</td>
+                            <td>@Fmt.Dash(m.CountryCode)</td>
+                            <td><span class="chip neutral">@(m.Via == "HR_CHAIN" ? "HR reporting line" : "Branch manager")</span></td>
+                            <td class="num r">@Fmt.N(m.Team)</td></tr>
                     }
-                    @if (_managers.Count == 0) { <tr><td colspan="3" class="empty">No managers yet - run migration\sync_security_refs.py (it refreshes eccm.map_manager_access).</td></tr> }
-                    else if (_managers.Count > _showMgr) { <tr><td colspan="3"><button class="btn sm ghost" @onclick="() => _showMgr += 100">Show more (@(_managers.Count - _showMgr) left)</button></td></tr> }
+                    @if (mgrs.Count == 0) { <tr><td colspan="7" class="empty">@(_managers.Count == 0 ? "No managers yet - run migration\\sync_security_refs.py (it refreshes eccm.map_manager_access)." : "No manager matches these filters.")</td></tr> }
+                    else if (mgrs.Count > _showMgr) { <tr><td colspan="7"><button class="btn sm ghost" @onclick="() => _showMgr += 100">Show more (@(mgrs.Count - _showMgr) left)</button></td></tr> }
                 </tbody>
-            </table></div><div class="strip"><span>@(_managers.Select(m => m.Principal).Distinct().Count()) managers</span><span>Managers see, add and (if cfg allows) verify their team's credentials, never their own. Refreshed by sync_security_refs.py; after changing a MANAGER_* setting run EXEC eccm.sp_refresh_manager_access.</span></div></div>
+            </table></div><div class="strip"><span>@Fmt.N(mgrs.Select(m => m.Principal).Distinct(StringComparer.OrdinalIgnoreCase).Count()) managers</span><span>Managers see, add and (if cfg allows) verify their team's credentials, never their own. Refreshed by sync_security_refs.py; after changing a MANAGER_* setting run EXEC eccm.sp_refresh_manager_access.</span></div></div>
         }
-        else if (_tab == "audit")
+        else if (_tab == "audit" && Ua.IsAdmin)
         {
             <div class="panel"><div class="ph"><h2>Audit log</h2><span class="crumb">eccm.log_app_audit · last 200</span></div><div class="tbl"><table>
                 <thead><tr><th>When (UTC)</th><th>Who</th><th>Action</th><th>Item</th><th>Employee</th><th>Entity</th><th>Detail</th></tr></thead>
@@ -50,19 +79,23 @@
             {
                 <div class="panel"><div class="ph"><h2>@(_edit.RightsId == 0 ? "New grant" : $"Grant #{_edit.RightsId}")</h2></div>
                     <div class="inline-form">
-                        <div class="field" style="min-width:260px"><label class="label">User UPN or group object id</label><input @bind="_edit.Principal" placeholder="name@amspecgroup.com"></div>
-                        <div class="field"><label class="label">Type</label><select @bind="_edit.PrincipalType"><option value="USER">User</option><option value="GROUP">Group</option></select></div>
+                        <div class="field" style="min-width:260px"><label class="label">User UPN or group object id</label><input @bind="_edit.Principal" @bind:after="PrincipalChanged" placeholder="name@amspecgroup.com"></div>
+                        <div class="field"><label class="label">Type</label><select @bind="_edit.PrincipalType" @bind:after="PrincipalChanged"><option value="USER">User</option><option value="GROUP">Group</option></select></div>
                         <div class="field"><label class="label">Role</label><select @bind="_edit.RoleCode">
                             <option value="STEWARD">Credential steward</option><option value="VIEWER">Viewer / auditor</option>
-                            <option value="ELIG">Eligibility checker</option><option value="PRIVACY">Privacy officer</option></select>
+                            @if (Ua.IsAdmin) { <option value="ELIG">Eligibility checker</option><option value="PRIVACY">Privacy officer</option> }</select>
                             <span class="hint">@RoleHint(_edit.RoleCode)</span></div>
-                        <div class="field"><label class="label">Scope</label><select @bind="_edit.ScopeLevel"><option value="ALL">All (global)</option><option value="GEO">Geo (NAM, EMEA…)</option><option value="COUNTRY">Country</option><option value="REGION">Region (GC, NE…)</option><option value="STATE">State</option><option value="LOCATION">Location (+ sub-locations)</option><option value="PORT">Port (+ its terminals)</option><option value="TERMINAL">Terminal</option></select></div>
+                        <div class="field"><label class="label">Scope</label>@if (Ua.IsAdmin) { <select @bind="_edit.ScopeLevel"><option value="ALL">All (global)</option><option value="GEO">Geo (NAM, EMEA…)</option><option value="COUNTRY">Country</option><option value="REGION">Region (GC, NE…)</option><option value="STATE">State</option><option value="LOCATION">Location (+ sub-locations)</option><option value="PORT">Port (+ its terminals)</option><option value="TERMINAL">Terminal</option></select> } else { <select disabled><option>Location (+ sub-locations)</option></select> }</div>
                         @if (_edit.ScopeLevel != "ALL")
                         {
                             <div class="field" style="min-width:200px"><label class="label">Scope value</label>
                                 @if (_edit.ScopeLevel == "LOCATION")
                                 {
-                                    <select @bind="_edit.ScopeValue"><option value="">—</option>@foreach (var l in _locations) { <option value="@l.LocationCode">@l.LocationName (@l.LocationCode)</option> }</select>
+                                    <select @bind="_edit.ScopeValue"><option value="">—</option>@foreach (var l in LocationChoices) { <option value="@l.LocationCode">@l.LocationName (@l.LocationCode)</option> }</select>
+                                    @if (Ua.IsAdmin && _mgrOffices.Count > 0)
+                                    {
+                                        <span class="hint">@(_allOffices ? "all offices" : $"{_mgrOffices.Count} offices under this manager") · <a class="linkbtn" href="" @onclick="() => _allOffices = !_allOffices" @onclick:preventDefault>@(_allOffices ? "only theirs" : "show all")</a></span>
+                                    }
                                 }
                                 else if (_edit.ScopeLevel == "REGION")
                                 {
@@ -79,13 +112,13 @@
                             </div>
                         }
                         <div class="field"><label class="label">Documents</label><select @bind="_what"><option value="0">All types</option>
-                            @foreach (var g in _groups) { <option value="@("G:" + g.GroupCode)">@($"Group · {g.GroupName}{(g.ConfidentialYN ? " (confidential)" : "")}")</option> }
-                            @foreach (var d in _types) { <option value="@("T:" + d.DocTypeId)">@($"{d.DocName}{(d.GroupName is null ? "" : " · " + d.GroupName)}")</option> }
-                        </select><span class="hint">group = every type in it, now and later</span></div>
+                            @foreach (var g in GrantGroups) { <option value="@("G:" + g.GroupCode)">@($"Group · {g.GroupName}{(g.ConfidentialYN ? " (confidential)" : "")}")</option> }
+                            @foreach (var d in GrantTypes) { <option value="@("T:" + d.DocTypeId)">@($"{d.DocName}{(d.GroupName is null ? "" : " · " + d.GroupName)}")</option> }
+                        </select><span class="hint">types of live roll-out phases · group = every type in it, now and later</span></div>
                         <div class="field"><label class="label">&nbsp;</label><label class="crumb"><input type="checkbox" @bind="_edit.EditYN"> add / edit</label></div>
                         <div class="field"><label class="label">&nbsp;</label><label class="crumb" title="May approve / reject credentials of this type in this scope (never their own upload or own record)"><input type="checkbox" @bind="_edit.ApproveYN"> verify (approver)</label></div>
                         <div class="field"><label class="label">&nbsp;</label><label class="crumb"><input type="checkbox" @bind="_edit.FilesYN"> open documents</label></div>
-                        <div class="field"><label class="label">&nbsp;</label><label class="crumb" title="C4 types and confidential groups (Fitness for Duty, Medical & Health): above status only with this ticked"><input type="checkbox" @bind="_edit.SensitiveYN"> sensitive (C4 / confidential)</label></div>
+                        @if (Ua.IsAdmin) { <div class="field"><label class="label">&nbsp;</label><label class="crumb" title="C4 types and confidential groups (Fitness for Duty, Medical & Health): above status only with this ticked"><input type="checkbox" @bind="_edit.SensitiveYN"> sensitive (C4 / confidential)</label></div> }
                         <div class="field"><label class="label">Valid from</label><input type="date" @bind="_edit.ValidFrom"></div>
                         <div class="field"><label class="label">Valid to</label><input type="date" @bind="_edit.ValidTo"><span class="hint">cover / contractor</span></div>
                         <div class="field" style="min-width:220px"><label class="label">Reason</label><input @bind="_edit.GrantReason" placeholder="e.g. DG Help Desk"></div>
@@ -95,11 +128,29 @@
                     </div>
                 </div>
             }
+            var rights = FilteredRights.ToList();
+            <div class="panel"><div class="pb filters">
+                <div class="field" style="min-width:240px"><label class="label">User / group</label><input @bind="_gQ" @bind:event="oninput" placeholder="UPN, group, reason or scope value"></div>
+                <div class="field"><label class="label">Role</label>
+                    <select @bind="_gRole"><option value="">All</option><option value="STEWARD">Steward</option><option value="VIEWER">Viewer</option><option value="ELIG">Eligibility</option><option value="PRIVACY">Privacy</option></select></div>
+                <div class="field"><label class="label">Scope</label>
+                    <select @bind="_gLevel"><option value="">All</option>@foreach (var l in VisibleRights.Select(r => r.ScopeLevel).Distinct().Order()) { <option value="@l">@(l == "ALL" ? "Global" : l.ToLowerInvariant())</option> }</select></div>
+                <div class="field" style="min-width:220px"><label class="label">Documents</label>
+                    <select @bind="_gWhat"><option value="">All grants</option><option value="0">All types</option>
+                        @foreach (var g in _groups.Where(g => VisibleRights.Any(r => r.DocTypeId is null && r.GroupCode == g.GroupCode))) { <option value="@("G:" + g.GroupCode)">@($"Group · {g.GroupName}")</option> }
+                        @foreach (var d in _types.Where(d => VisibleRights.Any(r => r.DocTypeId == d.DocTypeId))) { <option value="@("T:" + d.DocTypeId)">@d.DocName</option> }
+                    </select></div>
+                <div class="field"><label class="label">Status</label>
+                    <select @bind="_gStatus"><option value="">All</option><option value="ACTIVE">Active</option><option value="INACTIVE">Inactive</option><option value="ENDED">Ended</option><option value="REVIEW">Review due</option><option value="DELEGATED">Delegated</option></select></div>
+                <div class="field"><label class="label">&nbsp;</label><button class="btn ghost" @onclick="ClearGrantFilters">Clear</button></div>
+            </div></div>
             <div class="panel"><div class="tbl"><table class="matrix">
                 <thead><tr><th>User / group</th><th>Role</th><th>Scope</th><th>Documents</th><th>View</th><th>Add / edit</th><th>Verify</th><th>Open documents</th><th>Sensitive</th><th>Valid</th><th>Active</th><th>Changed · last used</th><th></th></tr></thead>
                 <tbody>
+                    @if (Ua.IsAdmin && GrantFiltersEmpty) {
                     <tr><td><b>ECCM_App_Admins</b><div class="crumb mono">@_cfgAdmin</div></td><td>Admin</td><td>Global</td><td>All</td><td class="c"><span class="dot"></span></td><td class="c"><span class="dot"></span></td><td class="c"><span class="dot"></span></td><td class="c"><span class="dot"></span></td><td class="c"><span class="dot"></span></td><td></td><td class="c"><span class="dot"></span></td><td class="crumb">Entra group</td><td></td></tr>
-                    @foreach (var r in _rights)
+                    }
+                    @foreach (var r in rights)
                     {
                         <tr style="@(r.ActiveYN ? "" : "opacity:.55")">
                             <td>@r.Principal<div class="crumb">@r.PrincipalType.ToLowerInvariant()@(string.IsNullOrEmpty(r.GrantReason) ? "" : " · " + r.GrantReason)@(r.DelegatedFrom is null ? "" : " · delegated by " + r.DelegatedFrom)</div></td>
@@ -114,10 +165,12 @@
                             <td class="crumb">@(r.ValidFrom is null && r.ValidTo is null ? "always" : $"{Fmt.D(r.ValidFrom)} → {Fmt.D(r.ValidTo)}") @if (Review(r)?.ExpiredYN == true) { <span class="chip bad" style="margin-left:4px">ended</span> }</td>
                             <td class="c"><span class="dot @(r.ActiveYN ? "" : "off")"></span></td>
                             <td class="crumb">@(r.ModifiedBy ?? r.CreatedBy) · @(Fmt.D(r.ModifiedOn ?? r.CreatedOn))<div>used @(Review(r)?.LastActivityUtc is DateTime u ? Fmt.D(u) : "never") @if (Review(r)?.ReviewDueYN == true) { <span class="chip warn" style="margin-left:4px">review due</span> }</div></td>
-                            <td><button class="btn sm ghost" @onclick="() => EditRight(r)">Edit</button></td>
+                            <td>@if (CanEditRight(r)) { <button class="btn sm ghost" @onclick="() => EditRight(r)">Edit</button> }</td>
                         </tr>
                     }
-                    @if (_rights.Count == 0) { <tr><td colspan="13" class="empty">No grants yet: only ECCM_App_Admins see data. Add a grant per team, e.g. DG Help Desk = all DG; NAM IFIA admin = IFIA in NAM; a location manager = everything at their location.</td></tr> }
+                    @if (rights.Count == 0 && !GrantFiltersEmpty) { <tr><td colspan="13" class="empty">No grant matches these filters.</td></tr> }
+                    else if (rights.Count == 0 && !Ua.IsAdmin) { <tr><td colspan="13" class="empty">No grants at your offices yet. Use Add grant to give a colleague steward or viewer access there.</td></tr> }
+                    else if (_rights.Count == 0) { <tr><td colspan="13" class="empty">No grants yet: only ECCM_App_Admins see data. Add a grant per team, e.g. DG Help Desk = all DG; NAM IFIA admin = IFIA in NAM; a location manager = everything at their location.</td></tr> }
                 </tbody>
             </table></div></div>
             <div class="note info"><div><b>Hidden, not disabled</b> Lists, counts and exports only ever show rows inside a person's grants. Members of ECCM_App_Access without a grant see only themselves (and their team if they are a manager). People with a grant or a team get into the app without the Entra group. Changes apply within about 2 minutes (next data refresh).</div></div>
@@ -134,7 +187,55 @@
     private List<(string Code, string Name, string? Type)> _regions = [];
     private List<TerminalRow> _terminals = [];
     private List<AccessReviewRow> _review = [];
-    private List<(string Principal, string Via, int Team)> _managers = [];
+    private List<ManagerRow> _managers = [];
+    private HashSet<string> _myOffices = new(StringComparer.OrdinalIgnoreCase);    // non-admin: offices under the signed-in manager
+
+    private bool Allowed => Ua.CanManageGrants;
+    private bool IsMe(string principal) => Ua.Principals.Contains(principal, StringComparer.OrdinalIgnoreCase);
+
+    // non-admins see grants at their offices (and their own); they edit those at their offices, never their own
+    private IEnumerable<UserRight> VisibleRights => Ua.IsAdmin ? _rights
+        : _rights.Where(r => IsMe(r.Principal) || (r.ScopeLevel == "LOCATION" && r.ScopeValue is not null && _myOffices.Contains(r.ScopeValue)));
+    private bool CanEditRight(UserRight r) => Ua.IsAdmin
+        || (!IsMe(r.Principal) && r.DelegatedFrom is null && r.ScopeLevel == "LOCATION" && r.ScopeValue is not null && _myOffices.Contains(r.ScopeValue)
+            && r.RoleCode is "STEWARD" or "VIEWER");
+
+    // grant filters
+    private string _gQ = "", _gRole = "", _gLevel = "", _gWhat = "", _gStatus = "";
+    private bool GrantFiltersEmpty => _gQ.Length == 0 && _gRole.Length == 0 && _gLevel.Length == 0 && _gWhat.Length == 0 && _gStatus.Length == 0;
+    private void ClearGrantFilters() { _gQ = _gRole = _gLevel = _gWhat = _gStatus = ""; }
+    private static bool Has(string? s, string q) => s is not null && s.Contains(q, StringComparison.OrdinalIgnoreCase);
+    private IEnumerable<UserRight> FilteredRights => VisibleRights.Where(r =>
+        (_gQ.Length == 0 || Has(r.Principal, _gQ.Trim()) || Has(r.GrantReason, _gQ.Trim()) || Has(r.ScopeValue, _gQ.Trim()) || Has(r.DelegatedFrom, _gQ.Trim()))
+        && (_gRole.Length == 0 || r.RoleCode == _gRole)
+        && (_gLevel.Length == 0 || r.ScopeLevel == _gLevel)
+        && (_gWhat.Length == 0
+            || (_gWhat == "0" && r.DocTypeId is null && r.GroupCode is null)
+            || (_gWhat.StartsWith("G:") && r.DocTypeId is null && r.GroupCode == _gWhat[2..])
+            || (_gWhat.StartsWith("T:") && r.DocTypeId?.ToString() == _gWhat[2..]))
+        && (_gStatus switch
+        {
+            "ACTIVE" => r.ActiveYN && Review(r)?.ExpiredYN != true,
+            "INACTIVE" => !r.ActiveYN,
+            "ENDED" => Review(r)?.ExpiredYN == true,
+            "REVIEW" => Review(r)?.ReviewDueYN == true,
+            "DELEGATED" => r.DelegatedFrom is not null,
+            _ => true
+        }));
+
+    // manager filters: non-admins see managers who are in their own scope (their team / grants); the top-bar scope applies to all
+    private string _mQ = "", _mJob = "", _mLoc = "", _mReg = "", _mCty = "", _mVia = "";
+    private void ClearManagerFilters() { _mQ = _mJob = _mLoc = _mReg = _mCty = _mVia = ""; _showMgr = 100; }
+    private IEnumerable<ManagerRow> ScopedManagers => _managers.Where(m =>
+        (Ua.IsAdmin || IsMe(m.Principal) || (m.EmployeeId is int id && Ua.CanSeeEmployee(id)))
+        && Vs.Includes(m.GeoRegion, m.CountryCode, m.LocationCode));
+    private IEnumerable<ManagerRow> FilteredManagers => ScopedManagers.Where(m =>
+        (_mQ.Length == 0 || Has(m.Principal, _mQ.Trim()) || Has(m.Name, _mQ.Trim()))
+        && (_mJob.Length == 0 || m.JobTitle == _mJob)
+        && (_mLoc.Length == 0 || string.Equals(m.LocationCode, _mLoc, StringComparison.OrdinalIgnoreCase))
+        && (_mReg.Length == 0 || m.RegionCode == _mReg)
+        && (_mCty.Length == 0 || m.CountryCode == _mCty)
+        && (_mVia.Length == 0 || m.Via == _mVia));
     private int _showMgr = 100;
 
     private AccessReviewRow? Review(UserRight r) => _review.FirstOrDefault(x => x.RightsId == r.RightsId);
@@ -148,16 +249,60 @@
         _ => ""
     };
     private UserRight? _edit;
+    private HashSet<string> _mgrOffices = new(StringComparer.OrdinalIgnoreCase);   // offices under the principal when it is a manager
+    private bool _allOffices;
+
+    // a manager principal is offered only the offices under them (the current value always stays listed)
+    private IEnumerable<LocationRow> LocationChoices => !Ua.IsAdmin
+        ? _locations.Where(l => _myOffices.Contains(l.LocationCode))
+        : _mgrOffices.Count == 0 || _allOffices ? _locations
+        : _locations.Where(l => _mgrOffices.Contains(l.LocationCode) || string.Equals(l.LocationCode, _edit?.ScopeValue, StringComparison.OrdinalIgnoreCase));
+
+    // only credential types of a live roll-out phase (and the groups holding one); the grant's current choice always stays listed
+    private IEnumerable<DocType> GrantTypes => _types.Where(d => Ws.Rollout.InLivePhase(d.DocTypeId) || _what == "T:" + d.DocTypeId);
+    private IEnumerable<DocGroup> GrantGroups => _groups.Where(g => _what == "G:" + g.GroupCode
+        || _types.Any(d => string.Equals(d.GroupCode, g.GroupCode, StringComparison.OrdinalIgnoreCase) && Ws.Rollout.InLivePhase(d.DocTypeId)));
+
+    /// <summary>What a manager may grant: steward / viewer, at one of their offices, a rolled-out type, never sensitive, never to themselves.</summary>
+    private string? GrantProblem(UserRight e)
+    {
+        if (!Allowed) return "Only ECCM admins and managers can grant access";
+        if (IsMe(e.Principal.Trim())) return "You can't grant access to yourself";
+        if (e.RoleCode is not ("STEWARD" or "VIEWER")) return "Managers can grant steward or viewer only";
+        if (e.ScopeLevel != "LOCATION" || e.ScopeValue is null || !_myOffices.Contains(e.ScopeValue)) return "Pick one of your offices";
+        if (e.SensitiveYN) return "Sensitive (C4 / confidential) access is granted by ECCM admins only";
+        if (e.DocTypeId is int t && !Ws.Rollout.InLivePhase(t)) return "That credential type is not rolled out yet";
+        if (e.GroupCode is string g && !GrantGroups.Any(x => x.GroupCode == g)) return "That credential group is not rolled out yet";
+        if (e.RightsId != 0 && _rights.FirstOrDefault(r => r.RightsId == e.RightsId) is { } was && !CanEditRight(was)) return "You can't change that grant";
+        return null;
+    }
+
+    private async Task PrincipalChanged()
+    {
+        _allOffices = false;
+        if (!Ua.IsAdmin) { _mgrOffices = new(StringComparer.OrdinalIgnoreCase); return; }   // managers always get their own offices
+        _mgrOffices = _edit is { PrincipalType: "USER" } e && !string.IsNullOrWhiteSpace(e.Principal)
+            ? await AdminRepo.ManagerOfficesAsync(e.Principal) : new(StringComparer.OrdinalIgnoreCase);
+        if (_edit is { ScopeLevel: "LOCATION", RightsId: 0 } n && n.ScopeValue is not null && _mgrOffices.Count > 0 && !_mgrOffices.Contains(n.ScopeValue))
+            n.ScopeValue = null;     // a new grant: drop an office picked before the manager was typed
+    }
     private string _what = "0";     // "0" all types · "G:CODE" one group · "T:id" one type
     private string _tab = "rights", _cfgAdmin = "";
 
     protected override async Task LoadAsync()
     {
+        if (!Allowed) return;
+        if (!Ua.IsAdmin)
+        {
+            _myOffices = new(StringComparer.OrdinalIgnoreCase);
+            foreach (var p in Ua.Principals.Where(p => p.Contains('@')))
+                _myOffices.UnionWith(await AdminRepo.ManagerOfficesAsync(p));
+        }
         _rights = await AdminRepo.RightsAsync();
         _types = await Repo.DocTypesAsync();
         _groups = await Repo.GroupsAsync();
         _locations = await Repo.LocationsAsync();
-        _audit = await Repo.AuditAsync();
+        _audit = Ua.IsAdmin ? await Repo.AuditAsync() : [];
         _regions = await Repo.RegionsAsync();
         _terminals = await Repo.TerminalsAsync();
         _review = await AdminRepo.AccessReviewAsync();
@@ -165,15 +310,17 @@
         _cfgAdmin = Ws.Cfg.GetValueOrDefault("ENTRA_ADMIN_GROUP_ID") ?? "";
     }
 
-    private void New() { _edit = new UserRight { PrincipalType = "USER", RoleCode = "STEWARD", ScopeLevel = "LOCATION", FilesYN = true, ActiveYN = true }; _what = "0"; _tab = "rights"; }
+    private void New() { if (!Allowed) return; _edit = new UserRight { PrincipalType = "USER", RoleCode = "STEWARD", ScopeLevel = "LOCATION", FilesYN = true, ActiveYN = true }; _what = "0"; _tab = "rights"; _mgrOffices.Clear(); _allOffices = false; }
 
-    private void EditRight(UserRight r)
+    private async Task EditRight(UserRight r)
     {
+        if (!CanEditRight(r)) return;
         _edit = new UserRight { RightsId = r.RightsId, Principal = r.Principal, PrincipalType = r.PrincipalType, ScopeLevel = r.ScopeLevel,
                                 ScopeValue = r.ScopeValue, DocTypeId = r.DocTypeId, EditYN = r.EditYN, ApproveYN = r.ApproveYN, FilesYN = r.FilesYN, ActiveYN = r.ActiveYN,
                                 RoleCode = r.RoleCode, SensitiveYN = r.SensitiveYN, ValidFrom = r.ValidFrom, ValidTo = r.ValidTo, GrantReason = r.GrantReason,
                                 GroupCode = r.GroupCode };
         _what = r.DocTypeId is int t ? "T:" + t : r.GroupCode is string g ? "G:" + g : "0";
+        await PrincipalChanged();
     }
 
     private async Task Save()
@@ -183,6 +330,7 @@
         e.DocTypeId = _what.StartsWith("T:") && int.TryParse(_what[2..], out var t) ? t : null;
         e.GroupCode = _what.StartsWith("G:") ? _what[2..] : null;
         if (e.ScopeLevel == "ALL") e.ScopeValue = null;
+        if (!Ua.IsAdmin && GrantProblem(e) is string why) { Toast.Show(why, error: true); return; }
         if (e.RoleCode is "ELIG" or "PRIVACY") { e.EditYN = false; e.ApproveYN = false; }      // role permissions would ignore them anyway
         if (e.RoleCode == "ELIG") { e.FilesYN = false; e.SensitiveYN = false; }
         if (e.ValidFrom is not null && e.ValidTo is not null && e.ValidTo < e.ValidFrom) { Toast.Show("Valid to is before valid from", error: true); return; }

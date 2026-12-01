@@ -4,6 +4,11 @@
 
 <PageTitle>ECCM · Credential catalog</PageTitle>
 
+@if (!Loading && !Ua.CanSeeCatalog)
+{
+    <section class="wrap"><div class="note info"><div><b>Not available</b> The credential catalog is for ECCM admins and credential stewards.</div></div></section>
+    return;
+}
 <section class="wrap wide">
     <div class="head">
         <div><h1>Credential catalog</h1><p>Credential Group → Type → Variant: validity, renewal lead time, image upload, data class, scope and who verifies · the group sets who sees what · data, not code</p></div>
@@ -98,7 +103,7 @@
                         </td>
                         <td class="mono">
                             <b>@t.DocCode</b>
-                            @if (Ua.IsAdmin)
+                            @if (Ua.CanEditCatalogType(t))
                             {
                                 if (editing)
                                 {
@@ -113,15 +118,15 @@
                         <td class="wrapc">@t.DocName</td>
                         @if (editing && _edit is not null)
                         {
-                            <td><select class="cell" @bind="_edit.GroupCode"><option value="">—</option>@foreach (var g in _groups) { <option value="@g.GroupCode">@g.GroupName</option> }</select></td>
+                            <td><select class="cell" @bind="_edit.GroupCode" disabled="@(!Ua.IsAdmin)"><option value="">—</option>@foreach (var g in _groups) { <option value="@g.GroupCode">@g.GroupName</option> }</select></td>
                             <td class="r"><input class="cell" type="number" style="width:60px" @bind="_edit.ValidityMonths"></td>
                             <td class="r"><input class="cell" type="number" style="width:60px" @bind="_edit.RenewalLeadDays"></td>
                             <td><select class="cell" @bind="_edit.ImageUpload"><option value="REQUIRED">Required</option><option value="OPTIONAL">Optional</option><option value="NOT_ALLOWED">Not allowed</option></select></td>
-                            <td><select class="cell" @bind="_edit.DataClass"><option>C1</option><option>C2</option><option>C3</option><option>C4</option></select></td>
-                            <td><select class="cell" @bind="_edit.ScopeLevel">@foreach (var l in Levels) { <option>@l</option> }</select><input class="cell" style="width:70px" placeholder="value" @bind="_edit.DefaultScopeValue"><input class="cell" style="width:120px" placeholder="also allowed, e.g. CITY,STATE" title="Other scope levels a credential of this type may use (comma list)" @bind="_edit.AllowedScopeLevels"></td>
+                            <td><select class="cell" @bind="_edit.DataClass" disabled="@(!Ua.IsAdmin)"><option>C1</option><option>C2</option><option>C3</option><option>C4</option></select></td>
+                            <td><select class="cell" @bind="_edit.ScopeLevel" disabled="@(!Ua.IsAdmin)">@foreach (var l in Levels) { <option>@l</option> }</select><input class="cell" style="width:70px" placeholder="value" @bind="_edit.DefaultScopeValue" disabled="@(!Ua.IsAdmin)"><input class="cell" style="width:120px" placeholder="also allowed, e.g. CITY,STATE" title="Other scope levels a credential of this type may use (comma list)" @bind="_edit.AllowedScopeLevels"></td>
                             <td><input class="cell" @bind="_edit.VerifierRole"></td>
                             <td class="c"><input type="checkbox" @bind="_edit.SelfUploadYN" disabled="@(_edit.DataClass is "C3" or "C4")" title="C3 / C4 types are never self-uploaded"></td>
-                            <td><select class="cell" @bind="_edit.Phase"><option value="">—</option>@foreach (var w in Waves) { <option>@w</option> }</select></td>
+                            <td><select class="cell" @bind="_edit.Phase" disabled="@(!Ua.IsAdmin)"><option value="">—</option>@foreach (var w in Waves) { <option>@w</option> }</select></td>
                             <td class="num r">@t.Credentials</td>
                         }
                         else
@@ -145,7 +150,7 @@
                     {
                         <tr style="@(c.ActiveYN ? "" : "opacity:.55")">
                             <td>
-                                @if (Ua.IsAdmin)
+                                @if (Ua.CanEditCatalogType(t))
                                 {
                                     <button class="chip @(c.ActiveYN ? "ok" : "neutral")" style="border:0;cursor:pointer" title="@(c.ActiveYN ? "Active variant - click to deactivate" : "Inactive variant - click to activate")" @onclick="() => ToggleCategory(t, c)">@(c.ActiveYN ? "Y" : "N")</button>
                                 }
@@ -160,7 +165,7 @@
                             <td></td><td></td><td></td><td class="num r crumb">@c.Credentials</td>
                         </tr>
                     }
-                    @if (Ua.IsAdmin)
+                    @if (Ua.CanEditCatalogType(t))
                     {
                         var vf = VariantState(t.DocTypeId);
                         <tr>
@@ -181,10 +186,10 @@
                             <span style="margin-right:6px">Issued by:</span>
                             @foreach (var b in links)
                             {
-                                <span class="chip neutral" style="margin:2px 4px 2px 0" title="@(b.LinkSource == "USED" ? "found on existing certificates" : b.LinkSource == "SP" ? "from SharePoint" : "added in ECCM")"><span>@b.CertBodyName</span>@if (Ua.IsAdmin) { <button class="linkbtn" style="margin-left:4px" title="Remove" @onclick="() => Unlink(t, b)">×</button> }</span>
+                                <span class="chip neutral" style="margin:2px 4px 2px 0" title="@(b.LinkSource == "USED" ? "found on existing certificates" : b.LinkSource == "SP" ? "from SharePoint" : "added in ECCM")"><span>@b.CertBodyName</span>@if (Ua.CanEditCatalogType(t)) { <button class="linkbtn" style="margin-left:4px" title="Remove" @onclick="() => Unlink(t, b)">×</button> }</span>
                             }
                             @if (links.Count == 0) { <span>none linked - “Issued by” stays empty for this type</span> }
-                            @if (Ua.IsAdmin)
+                            @if (Ua.CanEditCatalogType(t))
                             {
                                 <select class="cell" style="margin-left:6px" value="" @onchange="e => Link(t, e)">
                                     <option value="">+ add issuer…</option>
@@ -199,10 +204,10 @@
                             <span style="margin-right:6px">Applies to:</span>
                             @foreach (var r in rules)
                             {
-                                <span class="chip @(r.Requirement == "REQUIRED" ? "info" : "neutral")" style="margin:2px 4px 2px 0" title="@(r.Requirement == "REQUIRED" ? "Required for this role" : "Optional for this role") · @HeadCount(r) active staff"><span>@r.Label</span><span style="margin-left:4px;opacity:.7">@(r.Requirement == "REQUIRED" ? "required" : "optional")</span>@if (Ua.IsAdmin) { <button class="linkbtn" style="margin-left:4px" title="Remove" @onclick="() => RemoveRule(t, r)">×</button> }</span>
+                                <span class="chip @(r.Requirement == "REQUIRED" ? "info" : "neutral")" style="margin:2px 4px 2px 0" title="@(r.Requirement == "REQUIRED" ? "Required for this role" : "Optional for this role") · @HeadCount(r) active staff"><span>@r.Label</span><span style="margin-left:4px;opacity:.7">@(r.Requirement == "REQUIRED" ? "required" : "optional")</span>@if (Ua.CanEditCatalogType(t)) { <button class="linkbtn" style="margin-left:4px" title="Remove" @onclick="() => RemoveRule(t, r)">×</button> }</span>
                             }
                             @if (rules.Count == 0) { <span>everyone (not targeted to a function or job title)</span> }
-                            @if (Ua.IsAdmin)
+                            @if (Ua.CanEditCatalogType(t))
                             {
                                 <select class="cell" style="margin-left:6px" @bind="add.By"><option value="ALL">All employees</option><option value="FUNCTION">Function</option><option value="JOB_TITLE">Job title</option></select>
                                 if (add.By != "ALL")
@@ -231,7 +236,7 @@
                             {
                                 <span>no flag · programme = Applies to (required) + everyone holding one</span>
                             }
-                            @if (Ua.IsAdmin)
+                            @if (Ua.CanEditCatalogType(t))
                             {
                                 <label style="margin-left:12px;white-space:nowrap"><input type="checkbox" @bind="ff.On" /> use a flag</label>
                                 if (ff.On)
@@ -287,6 +292,7 @@
 
     private async Task AddVariant(DocType t, VariantForm f)
     {
+        if (!Ua.CanEditCatalogType(t)) return;
         var name = f.Name.Trim();
         if (name.Length == 0) return;
         if (_cats.Any(c => c.DocTypeId == t.DocTypeId && string.Equals(c.CategoryName?.Trim(), name, StringComparison.OrdinalIgnoreCase)))
@@ -309,6 +315,7 @@
     /// <summary>Group security profile cell (eccm.cfg_group_access); admins only. Applies within ~2 minutes (access refresh).</summary>
     private async Task SetAccess(GroupAccess a, string? level, bool upload, bool approve)
     {
+        if (!Ua.IsAdmin) return;
         var e = new GroupAccess { GroupCode = a.GroupCode, RoleCode = a.RoleCode, AccessLevel = level ?? a.AccessLevel, UploadYN = upload, ApproveYN = approve };
         if (await RunAsync(async () =>
         {
@@ -365,6 +372,7 @@
     /// new credentials or uploads and drop out of role requirements; existing records stay as history.</summary>
     private async Task ToggleType(DocType t)
     {
+        if (!Ua.IsAdmin) return;
         var e = t.Clone();
         e.ActiveYN = !t.ActiveYN;
         if (await RunAsync(async () =>
@@ -380,6 +388,7 @@
 
     private async Task ToggleCategory(DocType t, DocCategory c)
     {
+        if (!Ua.CanEditCatalogType(t)) return;
         var e = new DocCategory { CategoryId = c.CategoryId, DocTypeId = c.DocTypeId, CategoryName = c.CategoryName, ScopeLevel = c.ScopeLevel,
                                   DefaultScopeValue = c.DefaultScopeValue, ValidityMonths = c.ValidityMonths, ActiveYN = !c.ActiveYN };
         if (await RunAsync(async () =>
@@ -395,6 +404,7 @@
 
     private async Task AddRule(DocType t, RuleForm f)
     {
+        if (!Ua.CanEditCatalogType(t)) return;
         var value = f.By == "ALL" ? "*" : f.Value.Trim();
         if (value.Length == 0) return;
         var label = new AppliesRule { AppliesBy = f.By, AppliesValue = value }.Label;
@@ -412,6 +422,7 @@
 
     private async Task RemoveRule(DocType t, AppliesRule r)
     {
+        if (!Ua.CanEditCatalogType(t)) return;
         if (await RunAsync(async () =>
         {
             await Admin.RemoveAppliesAsync(r.AppliesId, Ua.Upn);
@@ -442,6 +453,7 @@
 
     private async Task Link(DocType t, ChangeEventArgs e)
     {
+        if (!Ua.CanEditCatalogType(t)) return;
         if (!int.TryParse(e.Value?.ToString(), out var bodyId)) return;
         var name = _allBodies.FirstOrDefault(b => b.CertBodyId == bodyId)?.CertBodyName;
         if (await RunAsync(async () =>
@@ -457,6 +469,7 @@
 
     private async Task Unlink(DocType t, CertBody b)
     {
+        if (!Ua.CanEditCatalogType(t)) return;
         if (await RunAsync(async () =>
         {
             await Admin.UnlinkCertBodyAsync(t.DocTypeId, b.CertBodyId, Ua.Upn);
@@ -482,6 +495,7 @@
     /// employee_flags, so switching the flag back on restores them.</summary>
     private async Task SaveFlag(DocType t, FlagForm f)
     {
+        if (!Ua.CanEditCatalogType(t)) return;
         var e = t.Clone();
         e.EmployeeFlagCode = f.On ? t.EmployeeFlagCode : null;
         e.EmployeeFlagLabel = f.On ? (string.IsNullOrWhiteSpace(f.Label) ? t.DocName : f.Label.Trim()) : null;
@@ -502,6 +516,7 @@
 
     private void Edit(DocType t)
     {
+        if (!Ua.CanEditCatalogType(t)) return;
         _edit = t.Clone();
     }
 
@@ -519,6 +534,13 @@
     {
         if (_edit is null) return;
         var e = _edit;
+        var was = _types.FirstOrDefault(x => x.DocTypeId == e.DocTypeId);
+        if (was is null || !Ua.CanEditCatalogType(was)) { Toast.Show("You can't change this credential type", error: true); return; }
+        if (!Ua.IsAdmin)
+        {   // stewards change the type's settings only: hierarchy, data class, scope, phase and Active stay with admins
+            e.GroupCode = was.GroupCode; e.DataClass = was.DataClass; e.ScopeLevel = was.ScopeLevel; e.DefaultScopeValue = was.DefaultScopeValue;
+            e.AllowedScopeLevels = was.AllowedScopeLevels; e.Phase = was.Phase; e.ActiveYN = was.ActiveYN; e.DocCode = was.DocCode; e.DocName = was.DocName;
+        }
         if (string.IsNullOrWhiteSpace(e.DefaultScopeValue)) e.DefaultScopeValue = null;
         if (string.IsNullOrWhiteSpace(e.GroupCode)) e.GroupCode = null;
         e.AllowedScopeLevels = NormLevels(e.AllowedScopeLevels, e.ScopeLevel);
@@ -548,6 +570,7 @@
 
     private async Task AddType()
     {
+        if (!Ua.IsAdmin) return;
         _new.DocCode = _new.DocCode.Trim().ToUpperInvariant();
         if (string.IsNullOrWhiteSpace(_new.GroupCode)) _new.GroupCode = null;
         if (await RunAsync(async () =>

@@ -1,5 +1,5 @@
 @page "/admin/sign-ins"
-@attribute [Authorize(Policy = EccmRoles.AdminPolicy)]
+@attribute [Authorize(Policy = EccmRoles.SystemAdminPolicy)]
 @inject AdminLogRepository Logs
 
 <PageTitle>ECCM · Sign-in log</PageTitle>

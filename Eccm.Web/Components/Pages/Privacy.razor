@@ -3,6 +3,11 @@
 
 <PageTitle>ECCM · Privacy rules</PageTitle>
 
+@if (!Loading && !Ua.CanEditPrivacy)
+{
+    <section class="wrap"><div class="note info"><div><b>Not available</b> Privacy rules are for ECCM admins and Privacy officers.</div></div></section>
+    return;
+}
 <section class="wrap">
     <div class="head"><div><h1>Privacy rules by country</h1><p>Read at every capture: what may be stored, which notice applies, how long it's kept · DRAFT until Legal / DPO confirm</p></div></div>
     <PageStatus Loading="Loading" Error="@Error" />
@@ -10,7 +15,7 @@
     @if (!Loading && Error is null)
     {
         <div class="panel"><div class="tbl"><table>
-            <thead><tr><th>Country / region</th><th>Law</th><th>Health data (C4)</th><th>ID numbers / images (C3)</th><th class="r">Retention</th><th class="r">Request deadline</th><th>Transfer</th><th>Status</th>@if (Ua.IsAdmin) { <th></th> }</tr></thead>
+            <thead><tr><th>Country / region</th><th>Law</th><th>Health data (C4)</th><th>ID numbers / images (C3)</th><th class="r">Retention</th><th class="r">Request deadline</th><th>Transfer</th><th>Status</th>@if (Ua.CanEditPrivacy) { <th></th> }</tr></thead>
             <tbody>
                 @foreach (var p in _rules)
                 {
@@ -36,7 +41,7 @@
                             <td><span>@p.IdC3</span>@if (!p.C3ImagesAllowedYN) { <div class="crumb">images hidden</div> }</td>
                             <td class="r">@p.Retention</td><td class="num r">@p.RequestDeadline</td><td>@p.Transfer</td>
                             <td><span class="chip @(p.RuleStatus == "CONFIRMED" ? "ok" : "warn")">@p.RuleStatus.ToLowerInvariant()</span>@if (p.ConfirmedBy is not null) { <div class="crumb">@p.ConfirmedBy · @Fmt.D(p.ConfirmedOn)</div> }</td>
-                            @if (Ua.IsAdmin) { <td><button class="btn sm ghost" @onclick="() => Edit(p)">Edit</button></td> }
+                            @if (Ua.CanEditPrivacy) { <td><button class="btn sm ghost" @onclick="() => Edit(p)">Edit</button></td> }
                         </tr>
                     }
                 }
@@ -86,7 +91,7 @@
 
     private async Task Save()
     {
-        if (_edit is null) return;
+        if (_edit is null || !Ua.CanEditPrivacy) return;
         var e = _edit;
         if (await RunAsync(async () =>
         {

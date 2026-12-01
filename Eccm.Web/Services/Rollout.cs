@@ -142,6 +142,9 @@ public sealed class Rollout
 
     // ------------------------------------------------------------------ credential types
     public IReadOnlyCollection<int> TypesOf(string phase) => _phaseTypes.TryGetValue(phase, out var s) ? s : [];
+    /// <summary>In a phase that is live now (pilot / live / complete), anywhere. Without roll-out tables every type counts.</summary>
+    public bool InLivePhase(int docTypeId) =>
+        !Installed || Phases.Any(p => IsLiveStatus(p.Status) && _phaseTypes[p.PhaseCode].Contains(docTypeId));
     public bool Governed(int docTypeId) => !Installed || _governed.Contains(docTypeId);
     public List<RolloutPhase> PhasesOfType(int docTypeId) =>
         Phases.Where(p => _phaseTypes.TryGetValue(p.PhaseCode, out var s) && s.Contains(docTypeId)).ToList();

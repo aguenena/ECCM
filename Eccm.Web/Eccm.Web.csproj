@@ -7,7 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>Eccm.Web</RootNamespace>
     <AssemblyName>Eccm.Web</AssemblyName>
-    <Version>0.2.0</Version>
+    <Version>0.3.0</Version>
     <UserSecretsId>eccm-web-7f3c2a90-1b6e-4f0b-9d1e-amspec</UserSecretsId>
   </PropertyGroup>
 

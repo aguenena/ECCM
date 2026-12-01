@@ -14,12 +14,16 @@ public static class EccmRoles
     public const string Admin = "EccmAdmin";
     public const string UserPolicy = "EccmUser";
     public const string AdminPolicy = "EccmAdmin";
+    /// <summary>Tier 0 System Admin (Entra ECCM_System_Admins): platform pages (sign-ins, releases, sync, how it's built). Implies Admin.</summary>
+    public const string SystemAdmin = "EccmSysAdmin";
+    public const string SystemAdminPolicy = "EccmSysAdmin";
     /// <summary>Any signed-in AmSpec account: the self-service page /me (own records only).</summary>
     public const string SelfPolicy = "EccmSelf";
 
     /// <summary>Optional app roles on the ECCM Web app registration (instead of / as well as the groups claim).</summary>
     public const string AppRoleUser = "ECCM.User";
     public const string AppRoleAdmin = "ECCM.Admin";
+    public const string AppRoleSystemAdmin = "ECCM.SysAdmin";
 
     public static string Upn(this ClaimsPrincipal p) =>
         p.FindFirst("preferred_username")?.Value
@@ -57,7 +61,13 @@ public sealed class EccmClaimsTransformation(IConfiguration config, Db db, IMemo
         var appRoles = principal.FindAll("roles").Concat(principal.FindAll(ClaimTypes.Role)).Select(c => c.Value)
                                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-        bool isAdmin = (adminGroup.Length > 0 && groups.Contains(adminGroup)) || appRoles.Contains(EccmRoles.AppRoleAdmin) || appRoles.Contains(EccmRoles.Admin);
+        // System Admin: Entra group Eccm:SystemAdminGroupId (ECCM_System_Admins), app role ECCM.SysAdmin, or a UPN in Eccm:SystemAdmins
+        var sysGroup = config["Eccm:SystemAdminGroupId"] ?? "";
+        var sysUpns = config.GetSection("Eccm:SystemAdmins").Get<string[]>() ?? [];
+        var upn = principal.Upn();
+        bool isSys = (sysGroup.Length > 0 && groups.Contains(sysGroup)) || appRoles.Contains(EccmRoles.AppRoleSystemAdmin) || appRoles.Contains(EccmRoles.SystemAdmin)
+                     || sysUpns.Contains(upn, StringComparer.OrdinalIgnoreCase);
+        bool isAdmin = isSys || (adminGroup.Length > 0 && groups.Contains(adminGroup)) || appRoles.Contains(EccmRoles.AppRoleAdmin) || appRoles.Contains(EccmRoles.Admin);
         bool isUser = isAdmin || (accessGroup.Length > 0 && groups.Contains(accessGroup)) || appRoles.Contains(EccmRoles.AppRoleUser) || appRoles.Contains(EccmRoles.User);
         if (!isUser && config.GetValue("Eccm:AutoAccess", true))
             isUser = await HasGrantOrTeamAsync(principal);
@@ -65,6 +75,7 @@ public sealed class EccmClaimsTransformation(IConfiguration config, Db db, IMemo
         var id = new ClaimsIdentity(Marker, ClaimTypes.Name, ClaimTypes.Role);
         if (isUser) id.AddClaim(new Claim(ClaimTypes.Role, EccmRoles.User));
         if (isAdmin) id.AddClaim(new Claim(ClaimTypes.Role, EccmRoles.Admin));
+        if (isSys) id.AddClaim(new Claim(ClaimTypes.Role, EccmRoles.SystemAdmin));
         var clone = principal.Clone();
         clone.AddIdentity(id);
         return clone;
@@ -116,6 +127,8 @@ public sealed class DevAuthHandler(IOptionsMonitor<AuthenticationSchemeOptions> 
         };
         if (config.GetValue("Eccm:DevIsAdmin", true))
             claims.Add(new Claim("roles", EccmRoles.AppRoleAdmin));
+        if (config.GetValue("Eccm:DevIsAdmin", true) && config.GetValue("Eccm:DevIsSystemAdmin", true))
+            claims.Add(new Claim("roles", EccmRoles.AppRoleSystemAdmin));
         else
             claims.Add(new Claim("roles", EccmRoles.AppRoleUser));
         foreach (var g in (config["Eccm:DevGroups"] ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))

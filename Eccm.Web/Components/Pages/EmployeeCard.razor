@@ -101,7 +101,7 @@
                                             }
                                             <div class="field @(cats.Count > 0 ? "" : "span2")"><label class="label">Issuer / certifying body</label>
                                                 <select @bind="_ed.BodyId"><option value="0">—</option>@foreach (var b in bodies) { <option value="@b.CertBodyId">@b.CertBodyName</option> }</select>
-                                                <span class="hint">Issuers linked to @c.DocCode in the <a class="linkbtn" href="/catalog">credential catalog</a></span></div>
+                                                <span class="hint">Issuers linked to @c.DocCode in the @if (Ua.CanSeeCatalog) { <a class="linkbtn" href="/catalog">credential catalog</a> } else { <span>credential catalog</span> }</span></div>
                                             <div class="field span2"><label class="label">Certificate number</label>
                                                 <input class="mono" @bind="_ed.Number" disabled="@(EditType(c)?.DataClass == "C4")" /></div>
                                             <div class="field"><label class="label">Issued <span class="req">*</span></label><input type="date" @bind="_ed.IssuedOn" /></div>

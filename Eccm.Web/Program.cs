@@ -51,6 +51,7 @@ builder.Services.AddAuthorization(o =>
 {
     o.AddPolicy(EccmRoles.UserPolicy, p => p.RequireAuthenticatedUser().RequireRole(EccmRoles.User, EccmRoles.Admin));
     o.AddPolicy(EccmRoles.AdminPolicy, p => p.RequireAuthenticatedUser().RequireRole(EccmRoles.Admin));
+    o.AddPolicy(EccmRoles.SystemAdminPolicy, p => p.RequireAuthenticatedUser().RequireRole(EccmRoles.SystemAdmin));
     o.AddPolicy(EccmRoles.SelfPolicy, p => p.RequireAuthenticatedUser());
     o.FallbackPolicy = new Microsoft.AspNetCore.Authorization.AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build();
 });

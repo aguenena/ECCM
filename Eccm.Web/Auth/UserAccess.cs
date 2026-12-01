@@ -20,6 +20,36 @@ public sealed class UserAccess
     public string Upn { get; init; } = "";
     public string Name { get; init; } = "";
     public bool IsAdmin { get; init; }
+    /// <summary>Tier 0 System Admin (platform pages). Always also <see cref="IsAdmin"/>.</summary>
+    public bool IsSystemAdmin { get; init; }
+    /// <summary>RLS_Office area / branch manager, or holder of a manager location grant (GEO / REGION / LOCATION, cfg MANAGER_GRANT_REASON).</summary>
+    public bool IsOfficeManager { get; init; }
+    /// <summary>May open Users &amp; scope: admins, team managers, area / regional / branch managers.</summary>
+    public bool CanManageGrants => IsAdmin || IsManager || IsOfficeManager;
+
+    /// <summary>Privacy rules: admins and Privacy officers (role permission PRIVACY_ADMIN).</summary>
+    public bool CanEditPrivacy => IsAdmin || Rights.Any(r => r.CanAdminPrivacy);
+    /// <summary>Credential catalog page: admins and stewards with the CATALOG_EDIT permission (they edit only their own types).</summary>
+    public bool CanSeeCatalog => IsAdmin || Rights.Any(r => r.CanEditCatalog && ScopeRank(r.ScopeLevel) <= CatalogMaxRank);
+    /// <summary>Catalog settings apply company-wide, so only steward grants at Region / State level or wider edit them (never office, port or terminal stewards).</summary>
+    public const int CatalogMaxRank = 3;
+
+    /// <summary>Width of a scope level (inf_scope_levels.level_rank): 0 = global ... 5 = terminal.</summary>
+    public static int ScopeRank(string? level) => level?.ToUpperInvariant() switch
+    {
+        "ALL" or "GLOBAL" => 0, "GEO" => 1, "COUNTRY" => 2, "REGION" or "STATE" or "AREA" => 3,
+        "LOCATION" or "CITY" => 4, "PORT" or "TERMINAL" => 5, _ => 0
+    };
+
+    /// <summary>May change this type's catalog settings: admins; or a steward grant with CATALOG_EDIT that covers the type
+    /// (type, its group or all types) and reaches at least as wide as the type's scope. So a Location steward never changes a
+    /// Global type such as IFIA or DG Shipper; C4 types also need the sensitive flag. Groups, new types, Active and the
+    /// type's group / data class / scope / phase stay with admins.</summary>
+    public bool CanEditCatalogType(DocType t) => IsAdmin || Rights.Any(r =>
+        r.CanEditCatalog
+        && (r.DocTypeId == t.DocTypeId || (r.DocTypeId is null && (r.GroupCode is null || string.Equals(r.GroupCode, t.GroupCode, StringComparison.OrdinalIgnoreCase))))
+        && ScopeRank(r.ScopeLevel) <= Math.Min(CatalogMaxRank, ScopeRank(t.ScopeLevel))
+        && (t.DataClass != "C4" || r.CanViewSensitive));
     public bool IsUser { get; init; }
     public IReadOnlyList<string> Principals { get; init; } = [];
     /// <summary>Grants in force today with the role's permissions applied (v_user_rights_effective).</summary>
@@ -157,7 +187,7 @@ public sealed class UserAccess
         var creds = new Dictionary<int, CredAccess>();
         var emps = new Dictionary<int, EmpAccess>();
         var typeGroups = new Dictionary<int, string>();
-        bool manager = false;
+        bool manager = false, officeManager = false;
         string? error = null;
         if (!isAdmin)
         {
@@ -189,6 +219,19 @@ public sealed class UserAccess
                 // database unreachable or 06 not run yet: the page shows the error; access stays empty (fail closed)
                 error = ex.Message;
             }
+            if (error is null)
+            {
+                try
+                {
+                    using var cn = await db.OpenAsync();
+                    officeManager = await cn.ExecuteScalarAsync<int>(
+                        @"SELECT CASE WHEN EXISTS (SELECT 1 FROM eccm.map_location_managers WHERE active_YN = 1 AND manager_email IN @principals)
+                                        OR EXISTS (SELECT 1 FROM eccm.v_user_rights_effective WHERE principal IN @principals AND delegated_from IS NULL
+                                                   AND grant_reason LIKE ISNULL((SELECT MAX(cfg_value) FROM eccm.cfg WHERE cfg_key = 'MANAGER_GRANT_REASON'), N'NAM manager location access') + N'%')
+                                      THEN 1 ELSE 0 END", new { principals }) == 1;
+                }
+                catch (Exception) { }     // fail closed: not an office manager
+            }
             if (error is null && rights.Any(r => r.GroupGrantYN))
             {
                 try
@@ -214,6 +257,8 @@ public sealed class UserAccess
             Employees = emps,
             TypeGroups = typeGroups,
             IsManager = manager,
+            IsOfficeManager = officeManager,
+            IsSystemAdmin = user.IsInRole(EccmRoles.SystemAdmin),
             LoadError = error
         };
     }

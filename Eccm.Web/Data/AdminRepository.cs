@@ -52,16 +52,55 @@ public sealed class AdminRepository(Db db)
     }
 
     /// <summary>Managers (automatic MANAGER role) and team sizes, from eccm.map_manager_access.</summary>
-    public async Task<List<(string Principal, string Via, int Team)>> ManagersAsync()
+    /// <summary>Automatic managers (eccm.map_manager_access) with the manager's own HR record: job title, office, region, country.</summary>
+    public async Task<List<ManagerRow>> ManagersAsync()
     {
         try
         {
             using var cn = await db.OpenAsync();
-            return (await cn.QueryAsync<(string, string, int)>(
-                @"SELECT manager_principal, access_via, COUNT(DISTINCT employee_id) FROM eccm.map_manager_access
-                  GROUP BY manager_principal, access_via ORDER BY COUNT(DISTINCT employee_id) DESC")).ToList();
+            return (await cn.QueryAsync<ManagerRow>(
+                @"WITH t AS (SELECT manager_principal, access_via, COUNT(DISTINCT employee_id) AS team
+                             FROM eccm.map_manager_access GROUP BY manager_principal, access_via),
+                       me AS (SELECT work_email, employee_id, first_name, last_name, job_title, location_code, country_code,
+                                     ROW_NUMBER() OVER (PARTITION BY work_email ORDER BY active_YN DESC, employee_id DESC) AS rn
+                              FROM eccm.inf_employees WHERE work_email IS NOT NULL)
+                  SELECT t.manager_principal AS Principal, t.access_via AS Via, t.team AS Team, me.employee_id AS EmployeeId,
+                         NULLIF(LTRIM(CONCAT(me.first_name, ' ', me.last_name)), '') AS Name, me.job_title AS JobTitle,
+                         me.location_code AS LocationCode, l.location_name AS LocationName, l.region_code AS RegionCode,
+                         me.country_code AS CountryCode, co.geo_region AS GeoRegion
+                  FROM t LEFT JOIN me ON me.work_email = t.manager_principal AND me.rn = 1
+                  LEFT JOIN eccm.inf_locations l  ON l.location_code = me.location_code
+                  LEFT JOIN eccm.inf_countries co ON co.country_code = me.country_code
+                  ORDER BY t.team DESC, t.manager_principal")).ToList();
         }
         catch (Microsoft.Data.SqlClient.SqlException ex) when (ex.Number is 208 or 207) { return []; }
+    }
+
+    /// <summary>Offices under a manager (case-insensitive UPN): RLS_Office branch / area manager, census branch manager,
+    /// the home offices of the active people in their HR team (eccm.map_manager_access), and the offices of their manager
+    /// location grants (GEO / REGION / LOCATION from sql\app\12, grant reason = cfg MANAGER_GRANT_REASON). Empty = not a manager.</summary>
+    public async Task<HashSet<string>> ManagerOfficesAsync(string principal)
+    {
+        if (string.IsNullOrWhiteSpace(principal)) return new(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            using var cn = await db.OpenAsync();
+            return (await cn.QueryAsync<string>(
+                @"SELECT location_code FROM eccm.map_location_managers WHERE active_YN = 1 AND manager_email = @p
+                  UNION SELECT via_location_code FROM eccm.map_manager_access WHERE manager_principal = @p AND via_location_code IS NOT NULL
+                  UNION SELECT e.location_code FROM eccm.map_manager_access m JOIN eccm.inf_employees e ON e.employee_id = m.employee_id
+                        WHERE m.manager_principal = @p AND e.active_YN = 1 AND e.location_code IS NOT NULL
+                  UNION SELECT ls.location_code FROM eccm.v_user_rights_effective g
+                        JOIN eccm.v_location_scope ls ON ls.active_YN = 1 AND (
+                                (g.scope_level = 'GEO'      AND ls.geo_region   = g.scope_value)
+                             OR (g.scope_level = 'COUNTRY'  AND ls.country_code = g.scope_value)
+                             OR (g.scope_level = 'REGION'   AND ls.region_code  = g.scope_value)
+                             OR (g.scope_level = 'LOCATION' AND (ls.location_code = g.scope_value OR ls.rollup_main_code = g.scope_value)))
+                        WHERE g.principal = @p AND g.delegated_from IS NULL
+                          AND g.grant_reason LIKE ISNULL((SELECT MAX(cfg_value) FROM eccm.cfg WHERE cfg_key = 'MANAGER_GRANT_REASON'), N'NAM manager location access') + N'%'",
+                new { p = principal.Trim() })).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        }
+        catch (Microsoft.Data.SqlClient.SqlException ex) when (ex.Number is 208 or 207) { return new(StringComparer.OrdinalIgnoreCase); }
     }
 
     // ------------------------------------------------------------------ catalog
@@ -247,4 +286,19 @@ public sealed class AdminRepository(Db db)
                          modifiedBy = @upn, modifiedOn = SYSUTCDATETIME() WHERE requirement_id = @RequirementId",
                 new { r.RequirementId, r.Requirement, r.Notes, r.ActiveYN, upn });
     }
+}
+
+public sealed class ManagerRow
+{
+    public string Principal { get; set; } = "";
+    public string Via { get; set; } = "";
+    public int Team { get; set; }
+    public int? EmployeeId { get; set; }
+    public string? Name { get; set; }
+    public string? JobTitle { get; set; }
+    public string? LocationCode { get; set; }
+    public string? LocationName { get; set; }
+    public string? RegionCode { get; set; }
+    public string? CountryCode { get; set; }
+    public string? GeoRegion { get; set; }
 }
